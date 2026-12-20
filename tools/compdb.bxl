@@ -1,0 +1,3 @@
+load("@prelude//cxx/tools:compilation_database.bxl", _generate = "generate")
+
+generate = _generate

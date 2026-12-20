@@ -1,0 +1,25 @@
+cxx_library(
+    name = "pluteus_core",
+    srcs = ["src/repository.cpp"],
+    header_namespace = "",
+    exported_headers = {
+        "pluteus/model.hpp": "include/pluteus/model.hpp",
+        "pluteus/repository.hpp": "include/pluteus/repository.hpp",
+    },
+    visibility = ["PUBLIC"],
+)
+
+cxx_library(
+    name = "capi",
+    srcs = ["capi/pluteus_c.cpp"],
+    header_namespace = "",
+    exported_headers = {"pluteus_c.h": "capi/pluteus_c.h"},
+    deps = [":pluteus_core"],
+    visibility = ["PUBLIC"],
+)
+
+cxx_test(
+    name = "repository_test",
+    srcs = ["tests/repository_test.cpp"],
+    deps = [":capi", ":pluteus_core"],
+)
