@@ -1,0 +1,6 @@
+cxx_library(
+    name = "jni",
+    srcs = ["app/src/main/cpp/jni_bridge.cpp"],
+    deps = ["//core:capi"],
+    visibility = ["PUBLIC"],
+)
