@@ -1,5 +1,0 @@
-cxx_binary(
-    name = "pluteus",
-    srcs = ["src/main.cpp"],
-    deps = ["//core:capi"],
-)

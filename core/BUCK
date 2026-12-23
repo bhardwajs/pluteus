@@ -6,20 +6,15 @@ cxx_library(
         "pluteus/model.hpp": "include/pluteus/model.hpp",
         "pluteus/repository.hpp": "include/pluteus/repository.hpp",
     },
-    visibility = ["PUBLIC"],
-)
-
-cxx_library(
-    name = "capi",
-    srcs = ["capi/pluteus_c.cpp"],
-    header_namespace = "",
-    exported_headers = {"pluteus_c.h": "capi/pluteus_c.h"},
-    deps = [":pluteus_core"],
-    visibility = ["PUBLIC"],
-)
-
-cxx_test(
-    name = "repository_test",
-    srcs = ["tests/repository_test.cpp"],
-    deps = [":capi", ":pluteus_core"],
+    preferred_linkage = "static",
+    # The prelude names Windows objects .obj but can only strip .o objects.
+    supports_stripping = select({
+        "prelude//os/constraints:windows": False,
+        "DEFAULT": True,
+    }),
+    compiler_flags = select({
+        "prelude//os/constraints:windows": [],
+        "DEFAULT": ["-fvisibility=hidden"],
+    }),
+    visibility = ["//capi:", "//core/tests:"],
 )

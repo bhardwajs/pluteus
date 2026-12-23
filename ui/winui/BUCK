@@ -1,0 +1,28 @@
+load("//tools/bxl:stage.bzl", "stage")
+
+WINDOWS_X64 = [
+    "prelude//os/constraints:windows",
+    "prelude//cpu/constraints:x86_64",
+]
+WINDOWS_TARGET = WINDOWS_X64 if host_info().os.is_windows else ["config//:none"]
+
+stage(
+    name = "capi_stage",
+    files = {"pluteus_c.dll": "//capi:pluteus_c[shared]"},
+    out = "native",
+    target_compatible_with = WINDOWS_TARGET,
+)
+
+genrule(
+    name = "pluteus",
+    srcs = ["build.ps1"] + glob(["app/*", "app/Assets/*.png"]),
+    out = "Pluteus.WinUI.msix",
+    cmd_exe = (
+        'powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%SRCDIR%\\build.ps1" ' +
+        '-Sources "%SRCDIR%" -NativeDir "$(location :capi_stage)" -OutputFile "%OUT%"'
+    ),
+    # The Windows .NET SDK and NuGet packages are outside the Buck2 graph.
+    cacheable = False,
+    exec_compatible_with = WINDOWS_X64,
+    target_compatible_with = WINDOWS_TARGET,
+)

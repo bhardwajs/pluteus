@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>CatalogWindow</class>
+ <widget class="QWidget" name="CatalogWindow">
+  <property name="windowTitle"><string>Pluteus</string></property>
+  <layout class="QVBoxLayout" name="layout">
+   <item><widget class="QLabel" name="countLabel"/></item>
+   <item>
+    <widget class="QPushButton" name="refreshButton">
+     <property name="text"><string>Refresh</string></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

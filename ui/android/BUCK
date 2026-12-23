@@ -1,0 +1,11 @@
+load("//tools/bxl:stage.bzl", "stage")
+
+stage(
+    name = "jni_libs",
+    files = {"arm64-v8a/libpluteus_jni.so": "//bindings/jni:pluteus_jni[shared]"},
+    out = "jniLibs",
+    target_compatible_with = [
+        "prelude//os/constraints:android",
+        "prelude//cpu/constraints:arm64",
+    ],
+)

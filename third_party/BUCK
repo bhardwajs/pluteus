@@ -1,0 +1,25 @@
+QT_INCLUDE_DIR = read_config("qt", "include_dir", "/usr/include/qt6")
+QT_LIB_DIR = read_config("qt", "lib_dir", "")
+
+# DT_RPATH also covers indirect dependencies of Qt libraries and plugins.
+QT_LIB_FLAGS = [
+    "-L" + QT_LIB_DIR,
+    "-Wl,--disable-new-dtags,-rpath," + QT_LIB_DIR,
+] if QT_LIB_DIR else []
+
+cxx_library(
+    name = "qt6_widgets",
+    exported_preprocessor_flags = [
+        "-isystem", QT_INCLUDE_DIR,
+        "-isystem", QT_INCLUDE_DIR + "/QtCore",
+        "-isystem", QT_INCLUDE_DIR + "/QtGui",
+        "-isystem", QT_INCLUDE_DIR + "/QtWidgets",
+    ],
+    exported_linker_flags = QT_LIB_FLAGS + [
+        "-lQt6Widgets",
+        "-lQt6Gui",
+        "-lQt6Core",
+    ],
+    target_compatible_with = ["prelude//os/constraints:linux"],
+    visibility = ["//ui/qt:"],
+)

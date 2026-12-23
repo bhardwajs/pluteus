@@ -2,45 +2,122 @@
 
 A personal media catalog and metadata tracker for books, CDs, and DVDs.
 
-## Layout
+## Layers
 
-- `core/`: UI-independent C++ catalog and its opaque C API.
-- `apps/cli/`: sample command-line client.
-- `apps/desktop/`: placeholder for a Windows or Linux (WSLg) GUI.
-- `apps/android/`: Kotlin and JNI scaffold, not yet an Android application.
-- `platforms/`, `toolchains/`: target constraints and local system toolchains.
-- `tools/compdb.bxl`: clangd compilation database generator.
+| Layer | Package | Boundary |
+| --- | --- | --- |
+| Core | [`core/`](core/) | C++23 catalog and isolated C++ tests. No UI, JNI, or C ABI dependencies. |
+| C ABI | [`capi/`](capi/) | Static and shared library. Only this library wraps core; clients use [`pluteus/c_api.h`](capi/include/pluteus/c_api.h). |
+| Bindings | [`bindings/jni/`](bindings/jni/) | Android arm64 bridge. Links the C ABI statically into `libpluteus_jni.so`. |
+| Front ends | [`cli/`](cli/), [`ui/`](ui/) | CLI, Qt and WinUI use the C ABI; Compose calls the JNI bridge. |
 
-## Prerequisites
+Buck2 owns the C/C++ build, Qt code generation and native staging. Gradle
+packages the staged Android library; the .NET SDK's MSBuild handles the WinUI
+project and produces the MSIX package. Neither builds the catalog code.
+
+Build Qt and Android from Linux (including WSL). Build the complete WinUI
+stack, including the C ABI DLL and core library, from a native Windows x64
+developer shell. The platform-specific commands below do not build the other
+host's front ends.
+
+[`third_party/`](third_party/) declares the system Qt 6 dependency. The catalog
+is stored in memory.
+
+## Linux development checks
 
 Install Buck2 with its bundled prelude, Clang with C++23 support, LLD,
-Python 3, and standard C++ build tools on `PATH`. The system toolchain is
-for local builds; the platform definitions do not configure cross-compilation.
-Windows and Android builds will require appropriate platform toolchains.
-For future Android development, set `sdk_path` (and the NDK path when needed)
-in an untracked `.buckconfig.local`:
-
-```ini
-[android]
-sdk_path = /path/to/android/sdk
-ndk_path = /path/to/android/ndk
-```
-
-## Build and run
+Python 3, and standard build tools. Keep platform-specific settings in an
+untracked `.buckconfig.local`. System toolchains and SDKs are local prerequisites;
+use a clean build after replacing them in place.
 
 ```sh
-buck2 build //core:pluteus_core //core:capi //apps/cli:pluteus
-buck2 run //apps/cli:pluteus
-buck2 test //core:repository_test
-buck2 build //apps/desktop:pluteus
-ln -sf "$(buck2 bxl //tools/compdb.bxl:generate -- --targets //core/... //apps/cli/...)" compile_commands.json
+buck2 run //cli:pluteus
+buck2 test //core/tests:repository_test //capi/...
+buck2 build '//capi:pluteus_c[static]' '//capi:pluteus_c[shared]'
+ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_core //capi:pluteus_c //cli:pluteus)" compile_commands.json
 ```
 
-The repository smoke test checks the C++ repository and C API even when
-`NDEBUG` is defined.
+The ABI uses opaque handles and status codes. Destroy handles with
+`pluteus_repo_destroy`. On success, `pluteus_repo_item_at` returns non-null
+strings, using empty strings for omitted `external_id` and `notes`. Do not free
+these borrowed strings; they expire on the next successful insertion or handle
+destruction.
+The CLI and Qt targets depend on `//capi:pluteus_c` with `link_style = "static"`
+so Buck2 links the C ABI and core archives into each executable. For native
+consumers outside Buck2, use the self-contained shared library and the public
+C header.
 
-The JNI target is a scaffold and needs an Android NDK toolchain and JNI headers
-before it can be built for Android. When packaging it, keep the filename
-`libpluteus_jni.so` so it matches Kotlin's `System.loadLibrary("pluteus_jni")`.
-The in-memory repository is intended to be replaceable by persistent storage
-such as SQLite with FTS5.
+## Qt 6 (Linux and WSLg)
+
+Install the system Qt 6 Widgets development libraries and Qt tools (`moc`,
+`uic`, `rcc`). The defaults are `/usr/include/qt6` and
+`/usr/lib64/qt6/libexec`. On other distributions, check the installed paths
+with `pkg-config --variable=includedir Qt6Core` and
+`pkg-config --variable=libexecdir Qt6Core`, then set the paths if needed:
+
+```ini
+[qt]
+include_dir = /path/to/qt6/include
+tool_dir = /path/to/qt6/libexec
+# Optional: set this when Qt libraries are outside the default linker paths.
+# lib_dir = /path/to/qt6/lib
+# An absolute lib_dir is used at link time and for direct and indirect Qt
+# dependencies at runtime. It does not configure Qt's plugin discovery.
+```
+
+```sh
+buck2 build //ui/qt:pluteus --show-output
+buck2 run //ui/qt:pluteus
+```
+
+## WinUI 3 (native Windows x64)
+
+Use an x64 Visual Studio Developer PowerShell and a checkout on the Windows
+filesystem. Install Windows Buck2 with its bundled prelude, Python 3, Visual
+Studio 2022 or Build Tools with the C++ workload and Windows SDK, LLVM
+`clang-cl` with C++23 support, and the .NET 10 SDK or newer. Ensure `buck2`,
+`clang-cl.exe`, and `dotnet.exe` are on `PATH`.
+
+```powershell
+buck2 build //ui/winui:pluteus --target-platforms platforms//:windows_x86_64 --show-output
+```
+
+Buck2 compiles the core library and C ABI with `clang-cl`, links and stages
+`pluteus_c.dll`, then invokes `dotnet build` for WinUI on the same host.
+The output is `Pluteus.WinUI.msix`, an x64 package containing the app,
+`pluteus_c.dll`, and the Windows App SDK runtime. Running the application
+requires the x64 .NET 10 runtime. The package is unsigned by default; sign it with
+a trusted code-signing certificate whose subject matches the manifest
+publisher (`CN=Pluteus`) before installing it.
+Buck2 does not cache the WinUI build action because the .NET SDK and NuGet
+packages are outside its build graph.
+
+To build the project directly with `dotnet build`, build `//ui/winui:capi_stage`
+with the same platform and pass the staged DLL's absolute path as the
+`PluteusNativeDll` property.
+
+## Android (arm64-v8a, API 24+)
+
+On Linux x64, install a C++23-capable Android NDK (r29 works). The toolchain
+links with 16 KB ELF alignment for Android 15+ devices that use 16 KB pages.
+Point Buck2 at the NDK's LLVM tool directory in `.buckconfig.local`:
+
+```ini
+[pluteus]
+android_ndk_bin = /path/to/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+```
+
+Use JDK 17, Gradle 8.11.1, Android SDK Platform 35, and Build Tools 35.0.0
+(set `ANDROID_HOME` or use the Gradle project's `local.properties`). Build the
+native stage first, then pass it to Gradle for APK packaging:
+
+```sh
+jni_dir="$PWD/buck-out/android-jni"
+buck2 build //ui/android:jni_libs --target-platforms platforms//:android_arm64 --out "$jni_dir"
+gradle -p ui/android "-PpluteusJniLibs=$jni_dir" :app:assembleDebug
+```
+
+The Buck2 stage contains `arm64-v8a/libpluteus_jni.so`; there is no separate C++
+runtime or C ABI shared object to package. Gradle only requires this stage
+when building a variant's native libraries, not for IDE sync, `tasks`, or
+`clean`.

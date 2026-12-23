@@ -1,0 +1,9 @@
+{
+    global:
+        pluteus_repo_create;
+        pluteus_repo_destroy;
+        pluteus_repo_add;
+        pluteus_repo_count;
+        pluteus_repo_item_at;
+    local: *;
+};
