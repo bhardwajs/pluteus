@@ -1,0 +1,13 @@
+cxx_library(
+    name = "pluteus_jni",
+    srcs = ["jni_bridge.cpp"],
+    soname = "libpluteus_jni.so",
+    link_style = "static_pic",
+    linker_flags = ["-Wl,--exclude-libs,ALL"],
+    deps = ["//capi:pluteus_c"],
+    target_compatible_with = [
+        "prelude//os/constraints:android",
+        "prelude//cpu/constraints:arm64",
+    ],
+    visibility = ["//ui/android:"],
+)

@@ -1,0 +1,47 @@
+cxx_library(
+    name = "pluteus_c",
+    srcs = ["src/c_api.cpp"],
+    soname = select({
+        "prelude//os/constraints:windows": "pluteus_c.dll",
+        "DEFAULT": "libpluteus_c.so",
+    }),
+    header_namespace = "",
+    exported_headers = {"pluteus/c_api.h": "include/pluteus/c_api.h"},
+    preprocessor_flags = ["-DPLUTEUS_CAPI_BUILD"],
+    # The prelude names Windows objects .obj but can only strip .o objects.
+    supports_stripping = select({
+        "prelude//os/constraints:windows": False,
+        "DEFAULT": True,
+    }),
+    compiler_flags = select({
+        "prelude//os/constraints:windows": [],
+        "DEFAULT": ["-fvisibility=hidden"],
+    }),
+    local_linker_flags = select({
+        "prelude//os/constraints:linux": ["-Wl,--version-script=$(location :exports)"],
+        "prelude//os/constraints:android": ["-Wl,--version-script=$(location :exports)"],
+        "DEFAULT": [],
+    }),
+    deps = ["//core:pluteus_core"],
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "exports",
+    src = "src/exports.map",
+)
+
+cxx_test(
+    name = "c_api_test",
+    srcs = ["tests/c_api_test.c"],
+    link_style = "static",
+    deps = [":pluteus_c"],
+)
+
+cxx_test(
+    name = "c_api_shared_test",
+    srcs = ["tests/c_api_test.c"],
+    link_style = "shared",
+    deps = [":pluteus_c"],
+    target_compatible_with = ["prelude//os/constraints:linux"],
+)

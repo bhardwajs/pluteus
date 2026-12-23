@@ -1,5 +1,0 @@
-cxx_binary(
-    name = "pluteus",
-    srcs = ["main.cpp"],
-    deps = ["//core:pluteus_core"],
-)
