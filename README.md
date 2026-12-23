@@ -36,6 +36,11 @@ buck2 build //apps/desktop:pluteus
 ln -sf "$(buck2 bxl //tools/compdb.bxl:generate -- --targets //core/... //apps/cli/...)" compile_commands.json
 ```
 
+The repository smoke test checks the C++ repository and C API even when
+`NDEBUG` is defined.
+
 The JNI target is a scaffold and needs an Android NDK toolchain and JNI headers
-before it can be built for Android. The in-memory repository is intended to be
-replaceable by persistent storage such as SQLite with FTS5.
+before it can be built for Android. When packaging it, keep the filename
+`libpluteus_jni.so` so it matches Kotlin's `System.loadLibrary("pluteus_jni")`.
+The in-memory repository is intended to be replaceable by persistent storage
+such as SQLite with FTS5.
