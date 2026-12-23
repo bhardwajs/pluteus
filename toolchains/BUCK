@@ -4,10 +4,51 @@ load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
 load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
 load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
 
+ANDROID = "prelude//os/constraints:android"
+LINUX = "prelude//os/constraints:linux"
+WINDOWS = "prelude//os/constraints:windows"
+NDK_BIN = read_config("pluteus", "android_ndk_bin", "")
+NDK_PREFIX = (NDK_BIN + "/") if NDK_BIN else ""
+NDK_TARGET = "aarch64-linux-android24"
+
 system_cxx_toolchain(
     name = "cxx",
-    compiler_type = "clang",
-    cxx_flags = ["-std=c++23", "-Wall", "-Wextra"],
+    target_compatible_with = select({
+        ANDROID: [] if host_info().os.is_linux else ["config//:none"],
+        LINUX: [] if host_info().os.is_linux else ["config//:none"],
+        WINDOWS: [] if host_info().os.is_windows else ["config//:none"],
+        "DEFAULT": [],
+    }),
+    compiler = select({
+        ANDROID: NDK_PREFIX + NDK_TARGET + "-clang",
+        WINDOWS: "clang-cl.exe",
+        "DEFAULT": None,
+    }),
+    cxx_compiler = select({
+        ANDROID: NDK_PREFIX + NDK_TARGET + "-clang++",
+        "DEFAULT": None,
+    }),
+    linker = select({
+        ANDROID: NDK_PREFIX + NDK_TARGET + "-clang++",
+        "DEFAULT": None,
+    }),
+    archiver = select({
+        ANDROID: NDK_PREFIX + "llvm-ar",
+        "DEFAULT": None,
+    }),
+    compiler_type = select({
+        WINDOWS: "clang_cl",
+        "DEFAULT": "clang",
+    }),
+    cxx_flags = select({
+        WINDOWS: ["/clang:-std=c++23", "/clang:-Wall", "/clang:-Wextra", "/EHsc"],
+        "DEFAULT": ["-std=c++23", "-Wall", "-Wextra"],
+    }),
+    link_flags = select({
+        # Align ELF segments for 16 KB-page devices regardless of NDK default.
+        ANDROID: ["-static-libstdc++", "-Wl,-z,max-page-size=16384"],
+        "DEFAULT": [],
+    }),
     visibility = ["PUBLIC"],
 )
 

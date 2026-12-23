@@ -1,0 +1,46 @@
+QT_TOOL_DIR = read_config("qt", "tool_dir", "/usr/lib64/qt6/libexec")
+LINUX = ["prelude//os/constraints:linux"] if host_info().os.is_linux else ["config//:none"]
+
+genrule(
+    name = "moc_catalog_window",
+    srcs = ["src/catalog_window.hpp"],
+    out = "moc_catalog_window.cpp",
+    cmd = "\"{}/moc\" -f catalog_window.hpp \"$SRCDIR/src/catalog_window.hpp\" -o \"$OUT\"".format(QT_TOOL_DIR),
+    target_compatible_with = LINUX,
+)
+
+genrule(
+    name = "uic_catalog",
+    srcs = ["src/catalog.ui"],
+    out = "ui_catalog.h",
+    cmd = "\"{}/uic\" \"$SRCDIR/src/catalog.ui\" -o \"$OUT\"".format(QT_TOOL_DIR),
+    target_compatible_with = LINUX,
+)
+
+genrule(
+    name = "rcc_catalog",
+    srcs = ["src/catalog.qrc", "src/catalog.qss"],
+    out = "qrc_catalog.cpp",
+    cmd = "\"{}/rcc\" --name catalog \"$SRCDIR/src/catalog.qrc\" -o \"$OUT\"".format(QT_TOOL_DIR),
+    target_compatible_with = LINUX,
+)
+
+cxx_binary(
+    name = "pluteus",
+    link_style = "static",
+    srcs = [
+        "src/main.cpp",
+        ":moc_catalog_window",
+        ":rcc_catalog",
+    ],
+    header_namespace = "",
+    headers = {
+        "catalog_window.hpp": "src/catalog_window.hpp",
+        "ui_catalog.h": ":uic_catalog",
+    },
+    deps = [
+        "//capi:pluteus_c",
+        "//third_party:qt6_widgets",
+    ],
+    target_compatible_with = LINUX,
+)

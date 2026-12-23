@@ -70,6 +70,10 @@ Testing/
 # Buck2 and local editor settings
 buck-out/
 .buckconfig.local
+.gradle/
+/ui/android/local.properties
+/ui/winui/app/bin/
+/ui/winui/app/obj/
 .idea/
 .vscode/
 *.sublime-project

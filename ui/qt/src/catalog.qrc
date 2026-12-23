@@ -1,0 +1,5 @@
+<RCC>
+ <qresource prefix="/pluteus">
+  <file>catalog.qss</file>
+ </qresource>
+</RCC>
