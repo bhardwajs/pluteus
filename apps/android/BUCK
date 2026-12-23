@@ -1,5 +1,6 @@
 cxx_library(
     name = "jni",
+    soname = "libpluteus_jni.so",
     srcs = ["app/src/main/cpp/jni_bridge.cpp"],
     deps = ["//core:capi"],
     visibility = ["PUBLIC"],
