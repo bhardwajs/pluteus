@@ -121,3 +121,7 @@ The Buck2 stage contains `arm64-v8a/libpluteus_jni.so`; there is no separate C++
 runtime or C ABI shared object to package. Gradle only requires this stage
 when building a variant's native libraries, not for IDE sync, `tasks`, or
 `clean`.
+
+## License
+
+Pluteus is licensed under the [MIT License](./LICENSE).
