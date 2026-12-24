@@ -17,7 +17,7 @@ cxx_library(
     srcs = ["sqlite3.c"],
     header_namespace = "",
     exported_headers = {"sqlite3.h": "sqlite3.h"},
-    preprocessor_flags = SQLITE_DEFINES,
+    exported_preprocessor_flags = SQLITE_DEFINES,
     preferred_linkage = "static",
     supports_stripping = select({
         "prelude//os/constraints:windows": False,
