@@ -20,7 +20,7 @@ jobs:
   build:
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         env:
           GIT_DEFAULT_HASH: sha256
         with:
@@ -36,7 +36,7 @@ jobs:
 
       - name: Cache Buck2
         id: buck2-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.local/bin/buck2
           key: buck2-${{ runner.os }}-${{ env.BUCK2_VERSION }}
