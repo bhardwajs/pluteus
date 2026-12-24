@@ -31,7 +31,7 @@ untracked `.buckconfig.local`. System toolchains and SDKs are local prerequisite
 use a clean build after replacing them in place.
 
 GitHub Actions builds the Qt application on pull requests and `v*` tags using
-Ubuntu 24.04.
+Ubuntu 26.04.
 
 ```sh
 buck2 run //cli:pluteus
