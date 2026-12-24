@@ -20,8 +20,9 @@ stack, including the C ABI DLL and core library, from a native Windows x64
 developer shell. The platform-specific commands below do not build the other
 host's front ends.
 
-[`third_party/`](third_party/) declares the system Qt 6 dependency. The catalog
-is stored in memory.
+[`third_party/`](third_party/) declares the system Qt 6 dependency and vendors
+the SQLite amalgamation ([`third_party/sqlite/`](third_party/sqlite/)). The
+catalog is stored in memory.
 
 ## Linux development checks
 
