@@ -1,0 +1,66 @@
+name: Qt build
+
+on:
+  pull_request:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  BUCK2_VERSION: 2026-12-15
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang lld python3 pkg-config qt6-base-dev qt6-base-dev-tools zstd
+
+      - name: Cache Buck2
+        id: buck2-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/buck2
+          key: buck2-${{ runner.os }}-${{ env.BUCK2_VERSION }}
+
+      - name: Install Buck2
+        if: steps.buck2-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL \
+            "https://github.com/meta/buck2/releases/download/${BUCK2_VERSION}/buck2-x86_64-unknown-linux-gnu.zst" \
+            | zstd -d -o "$HOME/.local/bin/buck2"
+          chmod +x "$HOME/.local/bin/buck2"
+
+      - name: Configure Qt and build
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          qt_include_dir="$(pkg-config --variable=includedir Qt6Core)"
+          qt_tool_dir="$(pkg-config --variable=libexecdir Qt6Core)"
+          test -d "$qt_include_dir/QtWidgets"
+          for tool in moc uic rcc; do
+            test -x "$qt_tool_dir/$tool"
+          done
+          buck2 build \
+            --config "qt.include_dir=$qt_include_dir" \
+            --config "qt.tool_dir=$qt_tool_dir" \
+            //ui/qt:pluteus --show-output
+
+      - name: Stop Buck2 daemon
+        if: always()
+        run: |
+          if [ -x "$HOME/.local/bin/buck2" ]; then
+            "$HOME/.local/bin/buck2" killall
+          fi
