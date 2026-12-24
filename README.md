@@ -30,6 +30,9 @@ Python 3, and standard build tools. Keep platform-specific settings in an
 untracked `.buckconfig.local`. System toolchains and SDKs are local prerequisites;
 use a clean build after replacing them in place.
 
+GitHub Actions builds the Qt application on pull requests and `v*` tags using
+Ubuntu 24.04.
+
 ```sh
 buck2 run //cli:pluteus
 buck2 test //core/tests:repository_test //capi/...
