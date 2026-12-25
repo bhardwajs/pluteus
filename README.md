@@ -32,8 +32,8 @@ Python 3, `unzip`, and standard build tools. Keep platform-specific settings in 
 untracked `.buckconfig.local`. System toolchains and SDKs are local prerequisites;
 use a clean build after replacing them in place.
 
-GitHub Actions builds the Qt application on pull requests and `v*` tags using
-Ubuntu 26.04.
+GitHub Actions builds the Qt application and runs the core and C ABI tests on
+pull requests and `v*` tags using Ubuntu 26.04.
 
 ```sh
 buck2 run //cli:pluteus
