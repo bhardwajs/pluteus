@@ -64,7 +64,9 @@ jobs:
             exit /b 1
           )
           call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          where clang-cl.exe || exit /b 1
+          rem Use Visual Studio's clang-cl; the MSVC STL rejects older standalone LLVM releases.
+          set "PATH=%VCINSTALLDIR%Tools\Llvm\x64\bin;%PATH%"
+          clang-cl.exe --version || exit /b 1
           rem Verify the SQLite download and native build before core links it.
           "%RUNNER_TEMP%\buck2\buck2.exe" build //third_party/sqlite:sqlite ^
             --target-platforms platforms//:windows_x86_64 || exit /b 1
