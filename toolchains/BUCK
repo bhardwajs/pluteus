@@ -36,8 +36,11 @@ system_cxx_toolchain(
         ANDROID: NDK_PREFIX + "llvm-ar",
         "DEFAULT": None,
     }),
+    # Still clang-cl.exe. The prelude's "clang_cl" type writes "-I" and "-Xclang"
+    # on separate argsfile lines from their values, which clang-cl rejects;
+    # "windows" joins include flags and omits the -Xclang pairs.
     compiler_type = select({
-        WINDOWS: "clang_cl",
+        WINDOWS: "windows",
         "DEFAULT": "clang",
     }),
     cxx_flags = select({

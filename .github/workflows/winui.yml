@@ -1,0 +1,90 @@
+name: WinUI build
+
+on:
+  pull_request:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  BUCK2_VERSION: 2026-12-15
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          # Match the Qt workflow: build the PR head rather than the merge ref.
+          ref: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || '' }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Cache Buck2
+        id: buck2-cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/buck2/buck2.exe
+          key: buck2-${{ runner.os }}-${{ runner.arch }}-${{ env.BUCK2_VERSION }}
+
+      - name: Install Buck2
+        if: steps.buck2-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP buck2
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP buck2.exe.zst
+          $url = "https://github.com/meta/buck2/releases/download/$env:BUCK2_VERSION/buck2-x86_64-pc-windows-msvc.exe.zst"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          python -c "from compression import zstd; import shutil, sys; shutil.copyfileobj(zstd.open(sys.argv[1]), open(sys.argv[2], 'wb'))" $archive (Join-Path $bin buck2.exe)
+
+      - name: Build unsigned WinUI package
+        shell: cmd
+        run: |
+          set "VS_PATH="
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_PATH=%%i"
+          if not defined VS_PATH (
+            echo Visual Studio with the x64 C++ toolchain was not found. 1>&2
+            exit /b 1
+          )
+          call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          rem Use Visual Studio's clang-cl; the MSVC STL rejects older standalone LLVM releases.
+          set "PATH=%VCINSTALLDIR%Tools\Llvm\x64\bin;%PATH%"
+          clang-cl.exe --version || exit /b 1
+          rem Verify the SQLite download and native build before core links it.
+          "%RUNNER_TEMP%\buck2\buck2.exe" build //third_party/sqlite:sqlite ^
+            --target-platforms platforms//:windows_x86_64 || exit /b 1
+          "%RUNNER_TEMP%\buck2\buck2.exe" build //ui/winui:pluteus ^
+            --target-platforms platforms//:windows_x86_64 ^
+            --out "%RUNNER_TEMP%\Pluteus.WinUI.msix"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Pluteus.WinUI-x64-unsigned
+          path: ${{ runner.temp }}/Pluteus.WinUI.msix
+          if-no-files-found: error
+
+      - name: Stop Buck2 daemon
+        if: always()
+        shell: pwsh
+        run: |
+          $buck = Join-Path $env:RUNNER_TEMP 'buck2/buck2.exe'
+          if (Test-Path -LiteralPath $buck) {
+            & $buck kill
+          }
