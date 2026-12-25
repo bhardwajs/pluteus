@@ -1,0 +1,43 @@
+# SQLite 3.55.0 amalgamation (public domain), downloaded unmodified at build time.
+# sqlite.org publishes SHA3-256 d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214
+# for this archive; Buck2 verifies the SHA-256 below before extracting it.
+http_archive(
+    name = "amalgamation",
+    urls = ["https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip"],
+    sha256 = "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782",
+    size_bytes = 3076745,
+    strip_prefix = "sqlite-amalgamation-3550000",
+    sub_targets = ["sqlite3.c", "sqlite3.h"],
+)
+
+SQLITE_DEFINES = [
+    "-DSQLITE_DQS=0",
+    "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
+    "-DSQLITE_DEFAULT_MEMSTATUS=0",
+    "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS",
+    "-DSQLITE_OMIT_DEPRECATED",
+    "-DSQLITE_OMIT_LOAD_EXTENSION",
+    "-DSQLITE_OMIT_SHARED_CACHE",
+]
+
+cxx_library(
+    name = "sqlite",
+    srcs = [":amalgamation[sqlite3.c]"],
+    header_namespace = "",
+    exported_headers = {"sqlite3.h": ":amalgamation[sqlite3.h]"},
+    exported_preprocessor_flags = SQLITE_DEFINES,
+    preferred_linkage = "static",
+    supports_stripping = select({
+        "prelude//os/constraints:windows": False,
+        "DEFAULT": True,
+    }),
+    compiler_flags = select({
+        "prelude//os/constraints:windows": [],
+        "DEFAULT": ["-fvisibility=hidden", "-w"],
+    }),
+    exported_linker_flags = select({
+        "prelude//os/constraints:linux": ["-lpthread", "-lm"],
+        "DEFAULT": [],
+    }),
+    visibility = ["//core:"],
+)

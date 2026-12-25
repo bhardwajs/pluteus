@@ -20,13 +20,15 @@ stack, including the C ABI DLL and core library, from a native Windows x64
 developer shell. The platform-specific commands below do not build the other
 host's front ends.
 
-[`third_party/`](third_party/) declares the system Qt 6 dependency. The catalog
-is stored in memory.
+[`third_party/`](third_party/) declares the system Qt 6 dependency and the
+SQLite amalgamation ([`third_party/sqlite/`](third_party/sqlite/)). Buck2
+downloads SQLite from sqlite.org on first use and checks its SHA-256 before
+building it. The catalog is stored in memory.
 
 ## Linux development checks
 
 Install Buck2 with its bundled prelude, Clang with C++23 support, LLD,
-Python 3, and standard build tools. Keep platform-specific settings in an
+Python 3, `unzip`, and standard build tools. Keep platform-specific settings in an
 untracked `.buckconfig.local`. System toolchains and SDKs are local prerequisites;
 use a clean build after replacing them in place.
 
