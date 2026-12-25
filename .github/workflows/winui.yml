@@ -72,6 +72,18 @@ jobs:
             --target-platforms platforms//:windows_x86_64 ^
             --out "%RUNNER_TEMP%\Pluteus.WinUI.msix"
 
+      - name: Dump compile argsfiles (temporary diagnostics)
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse -File buck-out/v2 -Include '*args','*argsfile','*_args' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'sqlite|compiler_type' } | ForEach-Object {
+              "== $($_.FullName)"
+              $bytes = [IO.File]::ReadAllBytes($_.FullName)
+              [Text.Encoding]::UTF8.GetString($bytes)
+              "-- hex: " + (($bytes | Select-Object -First 400 | ForEach-Object { $_.ToString('x2') }) -join ' ')
+            }
+
       - uses: actions/upload-artifact@v6
         with:
           name: Pluteus.WinUI-x64-unsigned
