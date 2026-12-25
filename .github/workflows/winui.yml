@@ -72,17 +72,25 @@ jobs:
             --target-platforms platforms//:windows_x86_64 ^
             --out "%RUNNER_TEMP%\Pluteus.WinUI.msix"
 
-      - name: Dump compile argsfiles (temporary diagnostics)
+      - name: Replay SQLite compile (temporary diagnostics)
         if: failure()
         shell: pwsh
         run: |
-          Get-ChildItem -Recurse -File buck-out/v2 -Include '*args','*argsfile','*_args' -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match 'sqlite|compiler_type' } | ForEach-Object {
-              "== $($_.FullName)"
-              $bytes = [IO.File]::ReadAllBytes($_.FullName)
-              [Text.Encoding]::UTF8.GetString($bytes)
-              "-- hex: " + (($bytes | Select-Object -First 400 | ForEach-Object { $_.ToString('x2') }) -join ' ')
-            }
+          $cl = 'C:\Program Files\LLVM\bin\clang-cl.exe'
+          & $cl --version
+          $main = Get-ChildItem -Recurse -File buck-out/v2/art/root/third_party/sqlite -Filter '.c.cxx_compile_argsfile' | Select-Object -First 1
+          $src = Get-ChildItem -Recurse -File buck-out/v2/art/root -Filter 'sqlite3.c' | Select-Object -First 1
+          $nested = Get-Content $main.FullName | ForEach-Object { $_.Trim('"').Replace('\\', '\') }
+          "main=$($main.FullName) src=$($src.FullName)"
+          "--- full"
+          & $cl -### "@$($main.FullName)" -c $src.FullName 2>&1 | Select-Object -Last 5
+          foreach ($n in $nested) {
+            "--- only $n"
+            & $cl -### $n -c $src.FullName 2>&1 | Select-Object -Last 3
+          }
+          "--- literal tokens"
+          & $cl -### /Brepro /d2threads1 -Xclang -fdebug-compilation-dir -Xclang . -c $src.FullName 2>&1 | Select-Object -Last 3
+          & $cl -### -Xclang -fdebug-compilation-dir -Xclang . -c $src.FullName 2>&1 | Select-Object -Last 3
 
       - uses: actions/upload-artifact@v6
         with:
