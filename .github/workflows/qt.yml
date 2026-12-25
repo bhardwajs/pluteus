@@ -64,6 +64,11 @@ jobs:
             --config "qt.tool_dir=$qt_tool_dir" \
             //ui/qt:pluteus --show-output
 
+      - name: Run core and C ABI tests
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          buck2 test //core/tests:repository_test //capi/...
+
       - name: Stop Buck2 daemon
         if: always()
         run: |
