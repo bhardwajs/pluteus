@@ -84,9 +84,8 @@ Studio 2022 or Build Tools with the C++ workload and Windows SDK, LLVM
 `clang-cl.exe`, and `dotnet.exe` are on `PATH`. The `clang-cl` must be new
 enough for the installed MSVC STL; with Visual Studio 2026 (Clang 22 or newer),
 put Visual Studio's `VC\Tools\Llvm\x64\bin` first on `PATH`, as CI does.
-Buck2 uses the built-in Windows
-`tar.exe` to extract ZIP dependencies such as SQLite; no separate `unzip` is
-needed with the Buck2 version pinned in CI.
+Buck2 uses the built-in Windows `tar.exe` to extract ZIP dependencies such as
+SQLite; no separate `unzip` is needed with the Buck2 version pinned in CI.
 
 ```powershell
 buck2 build //ui/winui:pluteus --target-platforms platforms//:windows_x86_64 --show-output
