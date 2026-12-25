@@ -81,7 +81,10 @@ Use an x64 Visual Studio Developer PowerShell and a checkout on the Windows
 filesystem. Install Windows Buck2 with its bundled prelude, Python 3, Visual
 Studio 2022 or Build Tools with the C++ workload and Windows SDK, LLVM
 `clang-cl` with C++23 support, and the .NET 10 SDK or newer. Ensure `buck2`,
-`clang-cl.exe`, and `dotnet.exe` are on `PATH`. Buck2 uses the built-in Windows
+`clang-cl.exe`, and `dotnet.exe` are on `PATH`. The `clang-cl` must be new
+enough for the installed MSVC STL; with Visual Studio 2026 (Clang 22 or newer),
+put Visual Studio's `VC\Tools\Llvm\x64\bin` first on `PATH`, as CI does.
+Buck2 uses the built-in Windows
 `tar.exe` to extract ZIP dependencies such as SQLite; no separate `unzip` is
 needed with the Buck2 version pinned in CI.
 
