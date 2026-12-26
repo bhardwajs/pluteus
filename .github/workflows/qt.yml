@@ -66,10 +66,10 @@ jobs:
           capi_so="$(buck2 build '//capi:pluteus_c[shared]' --show-full-simple-output)"
           readelf -d "$capi_so" | grep -F 'Library soname: [libpluteus_c.so.2]'
 
-      - name: Run core and C ABI tests
+      - name: Run core, C ABI, and CLI tests
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          buck2 test //core/tests:repository_test //capi/...
+          buck2 test //core/tests:repository_test //capi/... //cli:output_test
 
       - name: Stop Buck2 daemon
         if: always()

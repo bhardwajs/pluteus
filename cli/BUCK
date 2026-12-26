@@ -4,3 +4,9 @@ cxx_binary(
     link_style = "static",
     deps = ["//capi:pluteus_c"],
 )
+
+cxx_test(
+    name = "output_test",
+    srcs = ["tests/output_test.cpp"],
+    args = ["$(exe :pluteus)"],
+)
