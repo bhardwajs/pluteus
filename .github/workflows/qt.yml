@@ -69,7 +69,7 @@ jobs:
       - name: Run core, C ABI, and CLI tests
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          buck2 test //core/tests:repository_test //capi/... //cli:output_test
+          buck2 test //core:media_test //core/tests:repository_test //capi/... //cli:output_test
 
       - name: Stop Buck2 daemon
         if: always()
