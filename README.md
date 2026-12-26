@@ -6,7 +6,7 @@ A personal media catalog and metadata tracker for books, CDs, and DVDs.
 
 | Layer | Package | Boundary |
 | --- | --- | --- |
-| Core | [`core/`](core/) | C++23 catalog storage (SQLite) and isolated C++ tests. No UI, JNI, or C ABI dependencies. |
+| Core | [`core/`](core/) | C++23 catalog storage (SQLite and media files) and isolated C++ tests. No UI, JNI, or C ABI dependencies. |
 | C ABI | [`capi/`](capi/) | Static and shared library. Only this library wraps core; clients use [`pluteus/c_api.h`](capi/include/pluteus/c_api.h). |
 | Bindings | [`bindings/jni/`](bindings/jni/) | Android arm64 bridge. Links the C ABI statically into `libpluteus_jni.so`. |
 | Front ends | [`cli/`](cli/), [`ui/`](ui/) | CLI, Qt and WinUI use the C ABI; Compose calls the JNI bridge. |
@@ -27,11 +27,33 @@ building it.
 
 ## Catalog library
 
-A catalog is a library folder containing `catalog.db`, an SQLite database in
-WAL mode. The schema version is stored in `PRAGMA user_version` and is
-upgraded with migrations on open. A catalog from a newer version is refused
-with `PLUTEUS_UNSUPPORTED_VERSION`. Core accepts only the shipped `items`
-table, its title index, and SQLite's `sqlite_sequence` table.
+A catalog is a self-contained library folder:
+
+```text
+<library>/
+  catalog.db                    SQLite database (WAL mode) with items and image records
+  media/<ab>/<sha256>.<ext>     Image copies, named by content hash and never modified
+```
+
+- Adding an image copies a regular JPEG, PNG, GIF, WebP or BMP file into `media/`.
+  Before committing its record, Pluteus flushes the copy and syncs its containing
+  directories on POSIX; on Windows it publishes the copy with a write-through
+  move instead of directory sync. Moving or deleting the original file
+  afterwards has no effect, and identical content is stored once. Pluteus does
+  not reuse symlinks or special files as managed copies.
+- The database stores only each image's hash and extension; paths are derived
+  from the library folder. Moving the whole folder is safe.
+- Removing an item or image deletes only database records. Media files stay in
+  place; there is no cleanup of unreferenced files yet.
+- If a file in `media/` is deleted or damaged, its record stays. The catalog
+  integrity check reports missing or unreadable files and can optionally
+  rehash file contents. Re-importing the original repairs a missing or damaged
+  file; if a directory occupies that path, move it first.
+- The schema version is stored in `PRAGMA user_version` and is upgraded with
+  migrations on open. A catalog from a newer version is refused with
+  `PLUTEUS_UNSUPPORTED_VERSION`.
+  Core accepts only the shipped catalog tables and indexes, and rejects other
+  schema objects before enabling WAL.
 
 The CLI uses `--library DIR`, then a non-empty `$PLUTEUS_LIBRARY`, then the
 platform default. On Linux it uses `$XDG_DATA_HOME/pluteus` if
