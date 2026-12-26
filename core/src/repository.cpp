@@ -1,23 +1,255 @@
 #include "pluteus/repository.hpp"
 
-#include <algorithm>
+#include "pluteus/error.hpp"
+#include "pluteus/paths.hpp"
+#include "schema.hpp"
+#include "sqlite.hpp"
+
+#include <chrono>
+#include <limits>
+#include <string>
 #include <utility>
 
 namespace pluteus {
+namespace fs = std::filesystem;
 
-std::uint64_t CatalogRepository::add(CatalogItem item) {
-    item.id = items_.size() + 1;
-    items_.push_back(std::move(item));
-    return items_.back().id;
+namespace {
+
+constexpr auto kMaxId = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+constexpr std::chrono::milliseconds kLockTimeout{5000};
+
+constexpr const char* kItemColumns =
+    "SELECT id, type, title, creator, release_year, external_id, notes FROM items ";
+constexpr const char* kSummaryColumns = "SELECT id, type, title, creator, release_year FROM items ";
+constexpr const char* kItemOrder = "ORDER BY title COLLATE NOCASE, id";
+
+bool valid_id(std::uint64_t id) {
+    return id != 0 && id <= kMaxId;
 }
 
-const std::vector<CatalogItem>& CatalogRepository::list() const noexcept {
-    return items_;
+CatalogItemSummary read_summary(const sql::Stmt& stmt) {
+    return {static_cast<std::uint64_t>(stmt.int64(0)), static_cast<MediaType>(stmt.int64(1)),
+            stmt.text(2), stmt.text(3), static_cast<int>(stmt.int64(4))};
+}
+
+CatalogItem read_item(const sql::Stmt& stmt) {
+    auto summary = read_summary(stmt);
+    return {summary.id, summary.type, std::move(summary.title), std::move(summary.creator),
+            summary.release_year, stmt.text(5), stmt.text(6)};
+}
+
+template <typename Item>
+std::vector<Item> read_list(sql::Db& db, const char* columns, Item (*read)(const sql::Stmt&)) {
+    sql::Stmt stmt(db, std::string(columns) + kItemOrder);
+    std::vector<Item> items;
+    while (stmt.step()) {
+        items.push_back(read(stmt));
+    }
+    return items;
+}
+
+struct OrderedCursor {
+    template <typename Item>
+    std::optional<Item> at(sql::Db& db, std::uint64_t index, const char* columns,
+                           Item (*read)(const sql::Stmt&)) {
+        if (index >= kMaxId) {
+            return std::nullopt;
+        }
+        // Sequential reads reuse the cursor. Discard it if stepping or decoding fails.
+        auto cursor = std::move(stmt);
+        if (!cursor || next_index != index) {
+            cursor = std::make_unique<sql::Stmt>(
+                db, std::string(columns) + kItemOrder + " LIMIT -1 OFFSET ?");
+            cursor->bind(1, static_cast<std::int64_t>(index));
+        }
+        if (!cursor->step()) {
+            return std::nullopt;
+        }
+        auto item = read(*cursor);
+        next_index = index + 1;
+        stmt = std::move(cursor);
+        return item;
+    }
+
+    std::unique_ptr<sql::Stmt> stmt;
+    std::uint64_t next_index = 0;
+};
+
+std::optional<CatalogItem> find_item(sql::Db& db, std::uint64_t id) {
+    if (!valid_id(id)) {
+        return std::nullopt;
+    }
+    sql::Stmt stmt(db, std::string(kItemColumns) + "WHERE id = ?");
+    if (!stmt.bind(1, static_cast<std::int64_t>(id)).step()) {
+        return std::nullopt;
+    }
+    return read_item(stmt);
+}
+
+std::uint64_t count_items(sql::Db& db) {
+    sql::Stmt stmt(db, "SELECT count(*) FROM items");
+    stmt.step();
+    return static_cast<std::uint64_t>(stmt.int64(0));
+}
+
+void set_lock_timeout(sql::Db& db) {
+    db.exec(("PRAGMA busy_timeout = " + std::to_string(kLockTimeout.count())).c_str());
+}
+
+void bind_fields(sql::Stmt& stmt, const CatalogItem& item) {
+    stmt.bind(1, static_cast<std::int64_t>(item.type))
+        .bind(2, item.title)
+        .bind(3, item.creator)
+        .bind(4, std::int64_t{item.release_year})
+        .bind(5, item.external_id)
+        .bind(6, item.notes);
+}
+
+void validate(const CatalogItem& item) {
+    if (item.type != MediaType::Book && item.type != MediaType::CD &&
+        item.type != MediaType::DVD) {
+        throw Error(ErrorCode::InvalidArgument, "unknown media type");
+    }
+    // SQLite's NOCASE collation stops comparing at a NUL byte.
+    if (item.title.find('\0') != std::string::npos) {
+        throw Error(ErrorCode::InvalidArgument, "title contains a NUL byte");
+    }
+}
+
+} // namespace
+
+struct CatalogRepository::Impl {
+    explicit Impl(const char* db_path) : db(db_path) {}
+
+    fs::path library_dir;
+    sql::Db db;
+};
+
+struct CatalogRepository::ReadSnapshot::Impl {
+    explicit Impl(const char* db_path) : db(db_path, sql::Db::Access::ReadOnly) {
+        set_lock_timeout(db);
+        db.exec("BEGIN");
+        // BEGIN is deferred; the first table access pins the database snapshot.
+        sql::Stmt pin(db, "SELECT 1 FROM items LIMIT 1");
+        pin.step();
+    }
+
+    sql::Db db;
+    OrderedCursor items;
+    OrderedCursor summaries;
+};
+
+CatalogRepository::ReadSnapshot::ReadSnapshot(const char* db_path)
+    : impl_(std::make_unique<Impl>(db_path)) {}
+CatalogRepository::ReadSnapshot::ReadSnapshot(ReadSnapshot&&) noexcept = default;
+CatalogRepository::ReadSnapshot& CatalogRepository::ReadSnapshot::operator=(ReadSnapshot&&) noexcept =
+    default;
+CatalogRepository::ReadSnapshot::~ReadSnapshot() = default;
+
+std::optional<CatalogItem> CatalogRepository::ReadSnapshot::find_by_id(std::uint64_t id) const {
+    return find_item(impl_->db, id);
+}
+
+std::uint64_t CatalogRepository::ReadSnapshot::count() const {
+    return count_items(impl_->db);
+}
+
+std::optional<CatalogItem> CatalogRepository::ReadSnapshot::item_at(std::uint64_t index) {
+    return impl_->items.at(impl_->db, index, kItemColumns, read_item);
+}
+
+std::optional<CatalogItemSummary> CatalogRepository::ReadSnapshot::summary_at(std::uint64_t index) {
+    return impl_->summaries.at(impl_->db, index, kSummaryColumns, read_summary);
+}
+
+CatalogRepository CatalogRepository::open(const fs::path& library_dir, WalCheckpoint checkpoint) {
+    if (library_dir.empty()) {
+        throw Error(ErrorCode::InvalidArgument, "library directory is empty");
+    }
+    const fs::path root = fs::absolute(library_dir);
+    fs::create_directories(root);
+    auto impl = std::make_unique<Impl>(path_to_utf8(root / "catalog.db").c_str());
+    impl->library_dir = root;
+    set_lock_timeout(impl->db);
+    sql::migrate(impl->db);
+    impl->db.enable_wal(kLockTimeout);
+    if (checkpoint == WalCheckpoint::AfterWrite) {
+        impl->db.defer_wal_checkpoint();
+    }
+    return CatalogRepository(std::move(impl));
+}
+
+CatalogRepository CatalogRepository::in_memory() {
+    auto impl = std::make_unique<Impl>(":memory:");
+    sql::migrate(impl->db);
+    return CatalogRepository(std::move(impl));
+}
+
+CatalogRepository::CatalogRepository(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+CatalogRepository::CatalogRepository(CatalogRepository&&) noexcept = default;
+CatalogRepository& CatalogRepository::operator=(CatalogRepository&&) noexcept = default;
+CatalogRepository::~CatalogRepository() = default;
+
+std::uint64_t CatalogRepository::add(const CatalogItem& item) {
+    validate(item);
+    sql::Stmt stmt(impl_->db, "INSERT INTO items (type, title, creator, release_year, "
+                              "external_id, notes) VALUES (?, ?, ?, ?, ?, ?)");
+    bind_fields(stmt, item);
+    stmt.step();
+    return static_cast<std::uint64_t>(impl_->db.last_insert_rowid());
+}
+
+bool CatalogRepository::update(const CatalogItem& item) {
+    validate(item);
+    if (!valid_id(item.id)) {
+        return false;
+    }
+    sql::Stmt stmt(impl_->db, "UPDATE items SET type = ?, title = ?, creator = ?, "
+                              "release_year = ?, external_id = ?, notes = ?, "
+                              "updated_at = unixepoch() WHERE id = ?");
+    bind_fields(stmt, item);
+    stmt.bind(7, static_cast<std::int64_t>(item.id)).step();
+    return impl_->db.changes() > 0;
+}
+
+bool CatalogRepository::remove(std::uint64_t id) {
+    if (!valid_id(id)) {
+        return false;
+    }
+    sql::Stmt stmt(impl_->db, "DELETE FROM items WHERE id = ?");
+    stmt.bind(1, static_cast<std::int64_t>(id)).step();
+    return impl_->db.changes() > 0;
+}
+
+void CatalogRepository::checkpoint_wal_if_needed() noexcept {
+    impl_->db.checkpoint_wal_if_needed();
 }
 
 std::optional<CatalogItem> CatalogRepository::find_by_id(std::uint64_t id) const {
-    const auto it = std::ranges::find(items_, id, &CatalogItem::id);
-    return it == items_.end() ? std::nullopt : std::optional<CatalogItem>(*it);
+    return find_item(impl_->db, id);
+}
+
+std::uint64_t CatalogRepository::count() const {
+    return count_items(impl_->db);
+}
+
+std::vector<CatalogItem> CatalogRepository::list() const {
+    return read_list(impl_->db, kItemColumns, read_item);
+}
+
+std::vector<CatalogItemSummary> CatalogRepository::list_summaries() const {
+    return read_list(impl_->db, kSummaryColumns, read_summary);
+}
+
+CatalogRepository::ReadSnapshot CatalogRepository::read_snapshot() const {
+    if (library_dir().empty()) {
+        throw Error(ErrorCode::InvalidArgument, "read snapshots require a file-backed catalog");
+    }
+    return ReadSnapshot(impl_->db.filename());
+}
+
+const fs::path& CatalogRepository::library_dir() const noexcept {
+    return impl_->library_dir;
 }
 
 } // namespace pluteus

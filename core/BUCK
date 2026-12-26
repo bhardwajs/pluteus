@@ -1,9 +1,19 @@
 cxx_library(
     name = "pluteus_core",
-    srcs = ["src/repository.cpp"],
+    srcs = [
+        "src/repository.cpp",
+        "src/schema.cpp",
+        "src/sqlite.cpp",
+    ],
+    headers = [
+        "src/schema.hpp",
+        "src/sqlite.hpp",
+    ],
     header_namespace = "",
     exported_headers = {
+        "pluteus/error.hpp": "include/pluteus/error.hpp",
         "pluteus/model.hpp": "include/pluteus/model.hpp",
+        "pluteus/paths.hpp": "include/pluteus/paths.hpp",
         "pluteus/repository.hpp": "include/pluteus/repository.hpp",
     },
     preferred_linkage = "static",
@@ -16,5 +26,6 @@ cxx_library(
         "prelude//os/constraints:windows": [],
         "DEFAULT": ["-fvisibility=hidden"],
     }),
+    deps = ["//third_party/sqlite:sqlite"],
     visibility = ["//capi:", "//core/tests:"],
 )
