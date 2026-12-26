@@ -63,6 +63,8 @@ jobs:
             --config "qt.include_dir=$qt_include_dir" \
             --config "qt.tool_dir=$qt_tool_dir" \
             //ui/qt:pluteus --show-output
+          capi_so="$(buck2 build '//capi:pluteus_c[shared]' --show-full-simple-output)"
+          readelf -d "$capi_so" | grep -F 'Library soname: [libpluteus_c.so.2]'
 
       - name: Run core and C ABI tests
         run: |

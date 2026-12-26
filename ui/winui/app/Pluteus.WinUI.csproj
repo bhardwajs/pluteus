@@ -16,7 +16,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
     <Content Include="Assets\*.png" />
     <Content Include="$(PluteusNativeDll)" Condition="'$(PluteusNativeDll)' != ''">
-      <Link>pluteus_c.dll</Link>
+      <Link>pluteus_c_v2.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

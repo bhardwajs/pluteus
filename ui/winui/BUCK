@@ -8,7 +8,7 @@ WINDOWS_TARGET = WINDOWS_X64 if host_info().os.is_windows else ["config//:none"]
 
 stage(
     name = "capi_stage",
-    files = {"pluteus_c.dll": "//capi:pluteus_c[shared]"},
+    files = {"pluteus_c_v2.dll": "//capi:pluteus_c[shared]"},
     out = "native",
     target_compatible_with = WINDOWS_TARGET,
 )

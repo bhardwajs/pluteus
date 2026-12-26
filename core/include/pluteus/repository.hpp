@@ -9,7 +9,8 @@ namespace pluteus {
 
 class CatalogRepository {
 public:
-    bool add(CatalogItem item);
+    // Ignores item.id and returns the assigned ID.
+    std::uint64_t add(CatalogItem item);
     const std::vector<CatalogItem>& list() const noexcept;
     std::optional<CatalogItem> find_by_id(std::uint64_t id) const;
 

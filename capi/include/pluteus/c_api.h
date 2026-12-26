@@ -20,7 +20,7 @@ typedef int32_t pluteus_status_t;
 
 #define PLUTEUS_OK 0
 #define PLUTEUS_INVALID_ARGUMENT 1
-#define PLUTEUS_DUPLICATE_ID 2
+/* 2 was PLUTEUS_DUPLICATE_ID; IDs are now assigned by the repository. */
 #define PLUTEUS_OUT_OF_MEMORY 3
 #define PLUTEUS_INTERNAL_ERROR 4
 #define PLUTEUS_OUT_OF_RANGE 5
@@ -44,10 +44,11 @@ typedef struct pluteus_item_view {
  * A handle must not be used concurrently. */
 PLUTEUS_API pluteus_status_t pluteus_repo_create(pluteus_repo_t** out_repo);
 PLUTEUS_API void pluteus_repo_destroy(pluteus_repo_t* repo);
-PLUTEUS_API pluteus_status_t pluteus_repo_add(pluteus_repo_t* repo, uint64_t id, int32_t type,
-                                             const char* title, const char* creator,
-                                             int32_t release_year, const char* external_id,
-                                             const char* notes);
+/* If out_id is non-null, writes the assigned item ID on success. */
+PLUTEUS_API pluteus_status_t pluteus_repo_add(pluteus_repo_t* repo, int32_t type, const char* title,
+                                             const char* creator, int32_t release_year,
+                                             const char* external_id, const char* notes,
+                                             uint64_t* out_id);
 PLUTEUS_API pluteus_status_t pluteus_repo_count(const pluteus_repo_t* repo, uint64_t* out_count);
 
 /* Zero-based insertion order. On success, all view strings are non-null. Omitted

@@ -5,12 +5,10 @@
 
 namespace pluteus {
 
-bool CatalogRepository::add(CatalogItem item) {
-    if (std::ranges::any_of(items_, [&](const auto& existing) { return existing.id == item.id; })) {
-        return false;
-    }
+std::uint64_t CatalogRepository::add(CatalogItem item) {
+    item.id = items_.size() + 1;
     items_.push_back(std::move(item));
-    return true;
+    return items_.back().id;
 }
 
 const std::vector<CatalogItem>& CatalogRepository::list() const noexcept {

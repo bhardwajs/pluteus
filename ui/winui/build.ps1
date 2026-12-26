@@ -5,7 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$nativeDll = (Resolve-Path -LiteralPath (Join-Path $NativeDir 'pluteus_c.dll')).Path
+$nativeDll = (Resolve-Path -LiteralPath (Join-Path $NativeDir 'pluteus_c_v2.dll')).Path
 $projectDir = Join-Path $env:BUCK_SCRATCH_PATH 'app'
 $packageDir = [IO.Path]::GetFullPath((Join-Path $projectDir 'AppPackages'))
 New-Item -ItemType Directory -Force -Path $projectDir | Out-Null

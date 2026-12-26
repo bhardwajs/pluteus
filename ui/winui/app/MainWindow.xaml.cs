@@ -27,12 +27,14 @@ public sealed partial class MainWindow : Window
             : $"Could not read the catalog (status {status}).";
     }
 
-    [DllImport("pluteus_c.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private const string NativeLibrary = "pluteus_c_v2.dll";
+
+    [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern int pluteus_repo_create(out IntPtr repo);
 
-    [DllImport("pluteus_c.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern int pluteus_repo_count(IntPtr repo, out ulong count);
 
-    [DllImport("pluteus_c.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DllImport(NativeLibrary, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern void pluteus_repo_destroy(IntPtr repo);
 }
