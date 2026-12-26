@@ -23,12 +23,12 @@ int main() {
     }
     const std::unique_ptr<pluteus_repo_t, decltype(&pluteus_repo_destroy)> repo(
         raw_repo, pluteus_repo_destroy);
-    if (!check(pluteus_repo_add(repo.get(), 1, PLUTEUS_MEDIA_BOOK, "A Book", "An Author", 2020,
-                                nullptr, nullptr), "Add book") ||
-        !check(pluteus_repo_add(repo.get(), 2, PLUTEUS_MEDIA_CD, "An Album", "An Artist", 2021,
-                                nullptr, nullptr), "Add album") ||
-        !check(pluteus_repo_add(repo.get(), 3, PLUTEUS_MEDIA_DVD, "A Film", "A Director", 2022,
-                                nullptr, nullptr), "Add film")) {
+    if (!check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_BOOK, "A Book", "An Author", 2020,
+                                nullptr, nullptr, nullptr), "Add book") ||
+        !check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_CD, "An Album", "An Artist", 2021,
+                                nullptr, nullptr, nullptr), "Add album") ||
+        !check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_DVD, "A Film", "A Director", 2022,
+                                nullptr, nullptr, nullptr), "Add film")) {
         return EXIT_FAILURE;
     }
     uint64_t count = 0;

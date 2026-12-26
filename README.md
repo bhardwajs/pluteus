@@ -43,14 +43,16 @@ ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_
 ```
 
 The ABI uses opaque handles and status codes. Destroy handles with
-`pluteus_repo_destroy`. On success, `pluteus_repo_item_at` returns non-null
+`pluteus_repo_destroy`. The repository assigns item IDs; `pluteus_repo_add` can
+return the assigned ID through `out_id`. On success, `pluteus_repo_item_at` returns non-null
 strings, using empty strings for omitted `external_id` and `notes`. Do not free
 these borrowed strings; they expire on the next successful insertion or handle
 destruction.
 The CLI and Qt targets depend on `//capi:pluteus_c` with `link_style = "static"`
 so Buck2 links the C ABI and core archives into each executable. For native
-consumers outside Buck2, use the self-contained shared library and the public
-C header.
+consumers outside Buck2, use the self-contained ABI v2 shared library
+(`libpluteus_c.so.2` or `pluteus_c_v2.dll`) and the public C header. Rebuild
+clients compiled against the old ABI; do not alias the old library name to v2.
 
 ## Qt 6 (Linux and WSLg)
 
@@ -92,9 +94,9 @@ buck2 build //ui/winui:pluteus --target-platforms platforms//:windows_x86_64 --s
 ```
 
 Buck2 compiles the core library and C ABI with `clang-cl`, links and stages
-`pluteus_c.dll`, then invokes `dotnet build` for WinUI on the same host.
+`pluteus_c_v2.dll`, then invokes `dotnet build` for WinUI on the same host.
 The output is `Pluteus.WinUI.msix`, an x64 package containing the app,
-`pluteus_c.dll`, and the Windows App SDK runtime. Running the application
+`pluteus_c_v2.dll`, and the Windows App SDK runtime. Running the application
 requires the x64 .NET 10 runtime. The package is unsigned by default; sign it with
 a trusted code-signing certificate whose subject matches the manifest
 publisher (`CN=Pluteus`) before installing it.

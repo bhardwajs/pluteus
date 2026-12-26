@@ -2,8 +2,8 @@ cxx_library(
     name = "pluteus_c",
     srcs = ["src/c_api.cpp"],
     soname = select({
-        "prelude//os/constraints:windows": "pluteus_c.dll",
-        "DEFAULT": "libpluteus_c.so",
+        "prelude//os/constraints:windows": "pluteus_c_v2.dll",
+        "DEFAULT": "libpluteus_c.so.2",
     }),
     header_namespace = "",
     exported_headers = {"pluteus/c_api.h": "include/pluteus/c_api.h"},
