@@ -1,8 +1,23 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "pluteus/c_api.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#include <process.h>
+#include <windows.h>
+#define getpid _getpid
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #define CHECK(condition)                                                        \
     do {                                                                        \
@@ -12,35 +27,339 @@
         }                                                                       \
     } while (0)
 
-int main(void) {
+enum {
+    kLibraryPathCapacity = 2048,
+    kCatalogPathCapacity = kLibraryPathCapacity + sizeof "/catalog.db-wal" - 1,
+};
+
+static int test_in_memory(void) {
     pluteus_repo_t* repo = NULL;
     uint64_t count = 99;
     uint64_t id = 0;
+    uint64_t book = 0;
     pluteus_item_view_t item = {0};
     CHECK(pluteus_repo_create(NULL) == PLUTEUS_INVALID_ARGUMENT);
     CHECK(pluteus_repo_create(&repo) == PLUTEUS_OK);
     CHECK(pluteus_repo_count(repo, &count) == PLUTEUS_OK && count == 0);
     CHECK(pluteus_repo_item_at(repo, 0, &item) == PLUTEUS_OUT_OF_RANGE);
     CHECK(pluteus_repo_add(repo, PLUTEUS_MEDIA_CD, "Album", "Artist", 2000, NULL, NULL, &id)
-          == PLUTEUS_OK && id == 1);
+          == PLUTEUS_OK && id != 0);
     CHECK(pluteus_repo_add(repo, 99, "Title", "Creator", 2000, NULL, NULL, &id)
           == PLUTEUS_INVALID_ARGUMENT && id == 1);
     CHECK(pluteus_repo_add(repo, PLUTEUS_MEDIA_BOOK, NULL, "Creator", 2000, NULL, NULL, NULL)
           == PLUTEUS_INVALID_ARGUMENT);
-    CHECK(pluteus_repo_add(repo, PLUTEUS_MEDIA_BOOK, "Book", "Author", 2024, "isbn", "notes", NULL)
-          == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(repo, PLUTEUS_MEDIA_BOOK, "Book", "Author", 2024, "isbn", "notes",
+                           &book) == PLUTEUS_OK && book == 2);
+    CHECK(pluteus_repo_get(repo, book, &item) == PLUTEUS_OK && item.id == book);
+    CHECK(pluteus_repo_get(NULL, book, &item) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_get(repo, book, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    pluteus_item_summary_t summary = {0};
+    CHECK(pluteus_repo_summary_at(repo, 0, &summary) == PLUTEUS_OK &&
+          summary.id == id && summary.type == PLUTEUS_MEDIA_CD &&
+          summary.release_year == 2000 && strcmp(summary.creator, "Artist") == 0);
+    CHECK(pluteus_repo_summary_at(repo, 2, &summary) == PLUTEUS_OUT_OF_RANGE && summary.id == id);
+    CHECK(pluteus_repo_summary_at(NULL, 0, &summary) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_summary_at(repo, 0, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    const char* borrowed_title = item.title;
+    const char* borrowed_notes = item.notes;
     CHECK(pluteus_repo_count(repo, &count) == PLUTEUS_OK && count == 2);
     CHECK(pluteus_repo_count(NULL, &count) == PLUTEUS_INVALID_ARGUMENT);
     CHECK(pluteus_repo_count(repo, NULL) == PLUTEUS_INVALID_ARGUMENT);
+
+    /* In-memory enumeration follows insertion order. */
     CHECK(pluteus_repo_item_at(repo, 0, &item) == PLUTEUS_OK);
     CHECK(item.id == id && item.type == PLUTEUS_MEDIA_CD && item.release_year == 2000);
     CHECK(strcmp(item.title, "Album") == 0 && strcmp(item.creator, "Artist") == 0);
     CHECK(strcmp(item.external_id, "") == 0 && strcmp(item.notes, "") == 0);
     CHECK(pluteus_repo_item_at(repo, 1, &item) == PLUTEUS_OK);
-    CHECK(item.id == 2 && strcmp(item.external_id, "isbn") == 0 && strcmp(item.notes, "notes") == 0);
-    CHECK(pluteus_repo_item_at(repo, UINT64_MAX, &item) == PLUTEUS_OUT_OF_RANGE && item.id == 2);
+    CHECK(item.id == book && strcmp(item.external_id, "isbn") == 0 &&
+          strcmp(item.notes, "notes") == 0);
+    CHECK(strcmp(borrowed_title, "Book") == 0 && strcmp(borrowed_notes, "notes") == 0);
+    CHECK(pluteus_repo_item_at(repo, UINT64_MAX, &item) == PLUTEUS_OUT_OF_RANGE && item.id == book);
     CHECK(pluteus_repo_item_at(NULL, 0, &item) == PLUTEUS_INVALID_ARGUMENT);
     CHECK(pluteus_repo_item_at(repo, 0, NULL) == PLUTEUS_INVALID_ARGUMENT);
+
+    CHECK(pluteus_repo_update(NULL, book, PLUTEUS_MEDIA_DVD, "Film", "Director", 2001, NULL,
+                              NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_update(repo, book, PLUTEUS_MEDIA_DVD, NULL, "Director", 2001, NULL,
+                              NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_update(repo, book, PLUTEUS_MEDIA_DVD, "Film", NULL, 2001, NULL,
+                              NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_update(repo, book, PLUTEUS_MEDIA_DVD + 1, "Film", "Director", 2001, NULL,
+                              NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_item_at(repo, 0, &item) == PLUTEUS_OK && item.id == id);
+    CHECK(pluteus_repo_summary_at(repo, 0, &summary) == PLUTEUS_OK && summary.id == id);
+    CHECK(pluteus_repo_update(repo, book, PLUTEUS_MEDIA_DVD, "A Film", "Director", 2001, NULL,
+                              "boxed") == PLUTEUS_OK);
+    CHECK(pluteus_repo_item_at(repo, 1, &item) == PLUTEUS_OK && item.id == book &&
+          strcmp(item.title, "A Film") == 0);
+    CHECK(pluteus_repo_summary_at(repo, 1, &summary) == PLUTEUS_OK && summary.id == book &&
+          strcmp(summary.title, "A Film") == 0);
+    CHECK(pluteus_repo_get(repo, book, &item) == PLUTEUS_OK && item.type == PLUTEUS_MEDIA_DVD &&
+          strcmp(item.title, "A Film") == 0 && strcmp(item.notes, "boxed") == 0);
+    CHECK(pluteus_repo_update(repo, 12345, PLUTEUS_MEDIA_DVD, "x", "y", 0, NULL, NULL)
+          == PLUTEUS_NOT_FOUND);
+    CHECK(pluteus_repo_get(repo, 12345, &item) == PLUTEUS_NOT_FOUND && item.id == book);
+    CHECK(pluteus_repo_remove(NULL, id) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_remove(repo, id) == PLUTEUS_OK);
+    CHECK(pluteus_repo_remove(repo, id) == PLUTEUS_NOT_FOUND);
+    CHECK(pluteus_repo_count(repo, &count) == PLUTEUS_OK && count == 1);
     pluteus_repo_destroy(repo);
     pluteus_repo_destroy(NULL);
+    return EXIT_SUCCESS;
+}
+
+static int test_library(const char* library) {
+    pluteus_repo_t* repo = NULL;
+    uint64_t id = 0;
+    uint64_t count = 0;
+    pluteus_item_view_t item = {0};
+
+    CHECK(pluteus_repo_open(NULL, &repo) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_open("", &repo) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_open(library, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_open(library, &repo) == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(repo, PLUTEUS_MEDIA_BOOK, "Book \xE2\x98\x83", "Author", 2020, "isbn",
+                           NULL, &id)
+          == PLUTEUS_OK);
+    pluteus_repo_destroy(repo);
+
+    /* Reopening sees the item. */
+    repo = NULL;
+    CHECK(pluteus_repo_open(library, &repo) == PLUTEUS_OK);
+    CHECK(pluteus_repo_count(repo, &count) == PLUTEUS_OK && count == 1);
+    CHECK(pluteus_repo_get(repo, id, &item) == PLUTEUS_OK &&
+          strcmp(item.title, "Book \xE2\x98\x83") == 0 &&
+          strcmp(item.external_id, "isbn") == 0 && strcmp(item.notes, "") == 0);
+    CHECK(pluteus_repo_remove(repo, id) == PLUTEUS_OK);
+    pluteus_repo_destroy(repo);
+    return EXIT_SUCCESS;
+}
+
+static int test_snapshot(const char* library) {
+    pluteus_repo_t* first = NULL;
+    pluteus_repo_t* second = NULL;
+    uint64_t id = 0;
+    uint64_t other = 0;
+    uint64_t banana = 0;
+    uint64_t replacement = 0;
+    uint64_t count = 0;
+    pluteus_item_view_t item = {0};
+    pluteus_item_summary_t summary = {0};
+
+    CHECK(pluteus_repo_open(library, &first) == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(first, PLUTEUS_MEDIA_BOOK, "Banana", "Author", 2020, NULL, NULL,
+                           &banana) == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(first, PLUTEUS_MEDIA_BOOK, "apple", "Author", 2020, "isbn", "Notes",
+                           &id) == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(first, PLUTEUS_MEDIA_BOOK, "APPLE", "Author", 2020, NULL, NULL,
+                           &other) == PLUTEUS_OK);
+    CHECK(pluteus_repo_open(library, &second) == PLUTEUS_OK);
+    CHECK(pluteus_repo_summary_at(first, 0, &summary) == PLUTEUS_OK && summary.id == id);
+    const char* borrowed_title = summary.title;
+    CHECK(pluteus_repo_remove(second, id) == PLUTEUS_OK);
+
+    /* A handle retains one consistent snapshot until that handle changes the catalog. */
+    CHECK(pluteus_repo_count(first, &count) == PLUTEUS_OK && count == 3);
+    CHECK(pluteus_repo_item_at(first, 0, &item) == PLUTEUS_OK && item.id == id);
+    CHECK(strcmp(item.external_id, "isbn") == 0 && strcmp(item.notes, "Notes") == 0);
+    CHECK(pluteus_repo_summary_at(first, 1, &summary) == PLUTEUS_OK && summary.id == other);
+    CHECK(pluteus_repo_item_at(first, 1, &item) == PLUTEUS_OK && item.id == other);
+    CHECK(pluteus_repo_summary_at(first, 2, &summary) == PLUTEUS_OK && summary.id == banana);
+    CHECK(pluteus_repo_item_at(first, 2, &item) == PLUTEUS_OK && item.id == banana);
+    CHECK(pluteus_repo_item_at(first, UINT64_MAX, &item) == PLUTEUS_OUT_OF_RANGE &&
+          item.id == banana);
+    CHECK(pluteus_repo_item_at(first, 0, &item) == PLUTEUS_OK && item.id == id);
+    CHECK(pluteus_repo_remove(first, id) == PLUTEUS_NOT_FOUND);
+    CHECK(strcmp(borrowed_title, "apple") == 0 &&
+          pluteus_repo_count(first, &count) == PLUTEUS_OK && count == 3);
+    CHECK(pluteus_repo_add(first, PLUTEUS_MEDIA_CD, "New", "Artist", 2021, NULL, NULL,
+                           &replacement)
+          == PLUTEUS_OK);
+    CHECK(replacement != id);
+    CHECK(pluteus_repo_count(first, &count) == PLUTEUS_OK && count == 3);
+    CHECK(pluteus_repo_get(first, id, &item) == PLUTEUS_NOT_FOUND);
+    CHECK(pluteus_repo_item_at(first, 0, &item) == PLUTEUS_OK && item.id == other);
+    CHECK(pluteus_repo_summary_at(first, 0, &summary) == PLUTEUS_OK && summary.id == other);
+    CHECK(pluteus_repo_update(first, other, PLUTEUS_MEDIA_BOOK, "zebra", "Author", 2020, NULL,
+                              NULL) == PLUTEUS_OK);
+    CHECK(pluteus_repo_item_at(first, 0, &item) == PLUTEUS_OK && item.id == banana);
+    CHECK(pluteus_repo_summary_at(first, 0, &summary) == PLUTEUS_OK && summary.id == banana);
+    CHECK(pluteus_repo_item_at(first, 2, &item) == PLUTEUS_OK && item.id == other);
+    CHECK(pluteus_repo_summary_at(first, 2, &summary) == PLUTEUS_OK && summary.id == other);
+
+    pluteus_repo_destroy(second);
+    pluteus_repo_destroy(first);
+    return EXIT_SUCCESS;
+}
+
+#ifdef _WIN32
+static int utf8_from_wide(const wchar_t* wide, char* utf8, size_t capacity) {
+    const int required = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0,
+                                              NULL, NULL);
+    if (required <= 0 || (size_t)required > capacity) {
+        return 0;
+    }
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, utf8, required, NULL,
+                               NULL) == required;
+}
+
+static void remove_library(const wchar_t* library) {
+    wchar_t path[kCatalogPathCapacity];
+    swprintf(path, sizeof path / sizeof path[0], L"%ls\\catalog.db", library);
+    _wremove(path);
+    swprintf(path, sizeof path / sizeof path[0], L"%ls\\catalog.db-wal", library);
+    _wremove(path);
+    swprintf(path, sizeof path / sizeof path[0], L"%ls\\catalog.db-shm", library);
+    _wremove(path);
+    _wrmdir(library);
+}
+
+#else
+static long long wal_size(const char* library) {
+    char path[kCatalogPathCapacity];
+    struct stat info;
+    const int length = snprintf(path, sizeof path, "%s/catalog.db-wal", library);
+    if (length < 0 || (size_t)length >= sizeof path) {
+        fprintf(stderr, "could not format WAL test path: %s\n", library);
+        return -1;
+    }
+    return stat(path, &info) == 0 ? (long long)info.st_size : -1;
+}
+
+static int test_wal_recycling(const char* library) {
+    pluteus_repo_t* writer = NULL;
+    pluteus_repo_t* reader = NULL;
+    pluteus_item_view_t item = {0};
+    uint64_t id = 0;
+    const int cycles = 2500;
+
+    CHECK(pluteus_repo_open(library, &writer) == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(writer, PLUTEUS_MEDIA_BOOK, "WAL", "Author", 0, NULL, NULL, &id)
+          == PLUTEUS_OK);
+    for (int year = 1; year <= cycles; ++year) {
+        CHECK(pluteus_repo_get(writer, id, &item) == PLUTEUS_OK && item.release_year == year - 1);
+        CHECK(pluteus_repo_update(writer, id, PLUTEUS_MEDIA_BOOK, "WAL", "Author", year,
+                                  NULL, NULL) == PLUTEUS_OK);
+    }
+    const long long recycled = wal_size(library);
+    CHECK(recycled > 0 && recycled < 5 * 1024 * 1024);
+
+    CHECK(pluteus_repo_open(library, &reader) == PLUTEUS_OK);
+    CHECK(pluteus_repo_get(reader, id, &item) == PLUTEUS_OK && item.release_year == cycles);
+    for (int year = cycles + 1; year <= 2 * cycles; ++year) {
+        CHECK(pluteus_repo_get(writer, id, &item) == PLUTEUS_OK && item.release_year == year - 1);
+        CHECK(pluteus_repo_update(writer, id, PLUTEUS_MEDIA_BOOK, "WAL", "Author", year,
+                                  NULL, NULL) == PLUTEUS_OK);
+    }
+    CHECK(pluteus_repo_get(reader, id, &item) == PLUTEUS_OK && item.release_year == cycles);
+    const long long pinned = wal_size(library);
+    CHECK(pinned > recycled);
+    pluteus_repo_destroy(reader);
+
+    for (int year = 2 * cycles + 1; year <= 3 * cycles; ++year) {
+        CHECK(pluteus_repo_get(writer, id, &item) == PLUTEUS_OK && item.release_year == year - 1);
+        CHECK(pluteus_repo_update(writer, id, PLUTEUS_MEDIA_BOOK, "WAL", "Author", year,
+                                  NULL, NULL) == PLUTEUS_OK);
+    }
+    const long long caught_up = wal_size(library);
+    CHECK(caught_up > 0 && caught_up < pinned + 1024 * 1024);
+    CHECK(pluteus_repo_get(writer, id, &item) == PLUTEUS_OK && item.release_year == 3 * cycles);
+    pluteus_repo_destroy(writer);
+    return EXIT_SUCCESS;
+}
+
+/* Best-effort removal of the files a library holds after test_library. */
+static void remove_library(const char* library) {
+    char path[kCatalogPathCapacity];
+    snprintf(path, sizeof path, "%s/catalog.db", library);
+    remove(path);
+    snprintf(path, sizeof path, "%s/catalog.db-wal", library);
+    remove(path);
+    snprintf(path, sizeof path, "%s/catalog.db-shm", library);
+    remove(path);
+    rmdir(library);
+}
+#endif
+
+int main(void) {
+#ifdef _WIN32
+    wchar_t temp[2048];
+    wchar_t root[2048];
+    wchar_t library[kLibraryPathCapacity];
+    char library_utf8[8192];
+    DWORD temp_len = GetTempPathW((DWORD)(sizeof temp / sizeof temp[0]), temp);
+    if (temp_len == 0 || temp_len >= sizeof temp / sizeof temp[0]) {
+        return EXIT_FAILURE;
+    }
+    int root_created = 0;
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
+        const int length = swprintf(root, sizeof root / sizeof root[0],
+                                    L"%lspluteus-capi-\u03A9-%ld-%lld-%u", temp,
+                                    (long)getpid(), (long long)time(NULL), attempt);
+        if (length < 0 || (size_t)length >= sizeof root / sizeof root[0]) {
+            return EXIT_FAILURE;
+        }
+        if (CreateDirectoryW(root, NULL)) {
+            root_created = 1;
+            break;
+        }
+        const DWORD error = GetLastError();
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) {
+            return EXIT_FAILURE;
+        }
+    }
+    if (!root_created) {
+        return EXIT_FAILURE;
+    }
+    const int library_length =
+        swprintf(library, sizeof library / sizeof library[0], L"%ls\\library", root);
+    if (library_length < 0 || (size_t)library_length >= sizeof library / sizeof library[0] ||
+        test_in_memory() != EXIT_SUCCESS ||
+        !utf8_from_wide(library, library_utf8, sizeof library_utf8)) {
+        RemoveDirectoryW(root);
+        return EXIT_FAILURE;
+    }
+    int result = test_library(library_utf8);
+    if (result == EXIT_SUCCESS) {
+        result = test_snapshot(library_utf8);
+    }
+    remove_library(library);
+    RemoveDirectoryW(root);
+    return result;
+#else
+    const char* tmp = getenv("TMPDIR");
+    char root[1024];
+    char library[kLibraryPathCapacity];
+    int result = EXIT_FAILURE;
+
+    if (test_in_memory() != EXIT_SUCCESS) {
+        return EXIT_FAILURE;
+    }
+    if (!tmp || !*tmp) {
+        tmp = getenv("TEMP");
+    }
+    if (!tmp || !*tmp) {
+        tmp = "/tmp";
+    }
+    const int root_length = snprintf(root, sizeof root, "%s/pluteus-capi-XXXXXX", tmp);
+    if (root_length < 0 || (size_t)root_length >= sizeof root || !mkdtemp(root)) {
+        return EXIT_FAILURE;
+    }
+    const int library_length = snprintf(library, sizeof library, "%s/library", root);
+    if (library_length < 0 || (size_t)library_length >= sizeof library) {
+        rmdir(root);
+        return EXIT_FAILURE;
+    }
+    result = test_library(library);
+    if (result == EXIT_SUCCESS) {
+        result = test_snapshot(library);
+    }
+    if (result == EXIT_SUCCESS) {
+        result = test_wal_recycling(library);
+    }
+    remove_library(library);
+    rmdir(root);
+    return result;
+#endif
 }

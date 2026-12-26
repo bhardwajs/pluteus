@@ -51,15 +51,18 @@ std::vector<Item> read_list(sql::Db& db, const char* columns, Item (*read)(const
 struct OrderedCursor {
     template <typename Item>
     std::optional<Item> at(sql::Db& db, std::uint64_t index, const char* columns,
-                           Item (*read)(const sql::Stmt&)) {
+                           Item (*read)(const sql::Stmt&),
+                           CatalogRepository::ItemOrder order = CatalogRepository::ItemOrder::Title) {
         if (index >= kMaxId) {
             return std::nullopt;
         }
         // Sequential reads reuse the cursor. Discard it if stepping or decoding fails.
         auto cursor = std::move(stmt);
-        if (!cursor || next_index != index) {
+        if (!cursor || next_index != index || active_order != order) {
+            const auto* ordering =
+                order == CatalogRepository::ItemOrder::Id ? "ORDER BY id" : kItemOrder;
             cursor = std::make_unique<sql::Stmt>(
-                db, std::string(columns) + kItemOrder + " LIMIT -1 OFFSET ?");
+                db, std::string(columns) + ordering + " LIMIT -1 OFFSET ?");
             cursor->bind(1, static_cast<std::int64_t>(index));
         }
         if (!cursor->step()) {
@@ -67,12 +70,14 @@ struct OrderedCursor {
         }
         auto item = read(*cursor);
         next_index = index + 1;
+        active_order = order;
         stmt = std::move(cursor);
         return item;
     }
 
     std::unique_ptr<sql::Stmt> stmt;
     std::uint64_t next_index = 0;
+    CatalogRepository::ItemOrder active_order = CatalogRepository::ItemOrder::Title;
 };
 
 std::optional<CatalogItem> find_item(sql::Db& db, std::uint64_t id) {
@@ -121,8 +126,17 @@ void validate(const CatalogItem& item) {
 struct CatalogRepository::Impl {
     explicit Impl(const char* db_path) : db(db_path) {}
 
+    void reset_cursors() {
+        // SQLite does not define the results of stepping a SELECT after a write on
+        // the same connection. Finish both queries before mutating their table.
+        items.stmt.reset();
+        summaries.stmt.reset();
+    }
+
     fs::path library_dir;
     sql::Db db;
+    OrderedCursor items;
+    OrderedCursor summaries;
 };
 
 struct CatalogRepository::ReadSnapshot::Impl {
@@ -192,6 +206,7 @@ CatalogRepository::~CatalogRepository() = default;
 
 std::uint64_t CatalogRepository::add(const CatalogItem& item) {
     validate(item);
+    impl_->reset_cursors();
     sql::Stmt stmt(impl_->db, "INSERT INTO items (type, title, creator, release_year, "
                               "external_id, notes) VALUES (?, ?, ?, ?, ?, ?)");
     bind_fields(stmt, item);
@@ -204,6 +219,7 @@ bool CatalogRepository::update(const CatalogItem& item) {
     if (!valid_id(item.id)) {
         return false;
     }
+    impl_->reset_cursors();
     sql::Stmt stmt(impl_->db, "UPDATE items SET type = ?, title = ?, creator = ?, "
                               "release_year = ?, external_id = ?, notes = ?, "
                               "updated_at = unixepoch() WHERE id = ?");
@@ -216,6 +232,7 @@ bool CatalogRepository::remove(std::uint64_t id) {
     if (!valid_id(id)) {
         return false;
     }
+    impl_->reset_cursors();
     sql::Stmt stmt(impl_->db, "DELETE FROM items WHERE id = ?");
     stmt.bind(1, static_cast<std::int64_t>(id)).step();
     return impl_->db.changes() > 0;
@@ -231,6 +248,14 @@ std::optional<CatalogItem> CatalogRepository::find_by_id(std::uint64_t id) const
 
 std::uint64_t CatalogRepository::count() const {
     return count_items(impl_->db);
+}
+
+std::optional<CatalogItem> CatalogRepository::item_at(std::uint64_t index, ItemOrder order) {
+    return impl_->items.at(impl_->db, index, kItemColumns, read_item, order);
+}
+
+std::optional<CatalogItemSummary> CatalogRepository::summary_at(std::uint64_t index, ItemOrder order) {
+    return impl_->summaries.at(impl_->db, index, kSummaryColumns, read_summary, order);
 }
 
 std::vector<CatalogItem> CatalogRepository::list() const {

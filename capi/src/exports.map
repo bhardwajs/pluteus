@@ -1,9 +1,14 @@
 {
     global:
+        pluteus_repo_open;
         pluteus_repo_create;
         pluteus_repo_destroy;
         pluteus_repo_add;
+        pluteus_repo_update;
+        pluteus_repo_remove;
+        pluteus_repo_get;
         pluteus_repo_count;
         pluteus_repo_item_at;
+        pluteus_repo_summary_at;
     local: *;
 };
