@@ -2,12 +2,71 @@
 <ui version="4.0">
  <class>CatalogWindow</class>
  <widget class="QWidget" name="CatalogWindow">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>900</width><height>600</height></rect></property>
   <property name="windowTitle"><string>Pluteus</string></property>
   <layout class="QVBoxLayout" name="layout">
-   <item><widget class="QLabel" name="countLabel"/></item>
    <item>
-    <widget class="QPushButton" name="refreshButton">
-     <property name="text"><string>Refresh</string></property>
+    <layout class="QHBoxLayout" name="headerLayout">
+     <item><widget class="QLabel" name="countLabel"/></item>
+     <item>
+      <spacer name="headerSpacer">
+       <property name="orientation"><enum>Qt::Horizontal</enum></property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="refreshButton">
+       <property name="text"><string>Refresh</string></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QSplitter" name="splitter">
+     <property name="orientation"><enum>Qt::Horizontal</enum></property>
+     <property name="childrenCollapsible"><bool>false</bool></property>
+     <widget class="QListWidget" name="itemList"/>
+     <widget class="QWidget" name="detailPane">
+      <layout class="QVBoxLayout" name="detailLayout">
+       <item>
+        <layout class="QHBoxLayout" name="summaryLayout">
+         <item>
+          <widget class="QLabel" name="coverLabel">
+           <property name="minimumSize"><size><width>240</width><height>320</height></size></property>
+           <property name="maximumSize"><size><width>240</width><height>320</height></size></property>
+           <property name="alignment"><set>Qt::AlignCenter</set></property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QScrollArea" name="detailsScrollArea">
+           <property name="widgetResizable"><bool>true</bool></property>
+           <property name="accessibleName"><string>Item details</string></property>
+           <widget class="QWidget" name="detailsScrollContents">
+            <layout class="QVBoxLayout" name="detailsScrollLayout">
+             <item>
+              <widget class="QLabel" name="detailsLabel">
+               <property name="alignment"><set>Qt::AlignLeading|Qt::AlignTop</set></property>
+               <property name="wordWrap"><bool>true</bool></property>
+               <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <widget class="QListWidget" name="photoList">
+         <property name="accessibleName"><string>Photos</string></property>
+         <property name="viewMode"><enum>QListView::IconMode</enum></property>
+         <property name="iconSize"><size><width>128</width><height>128</height></size></property>
+         <property name="movement"><enum>QListView::Static</enum></property>
+         <property name="resizeMode"><enum>QListView::Adjust</enum></property>
+         <property name="spacing"><number>8</number></property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
     </widget>
    </item>
   </layout>

@@ -61,11 +61,12 @@ A catalog is a self-contained library folder:
 The CLI uses `--library DIR`, then a non-empty `$PLUTEUS_LIBRARY`, then the
 platform default. On Linux it uses `$XDG_DATA_HOME/pluteus` if
 `XDG_DATA_HOME` is absolute, or `$HOME/.local/share/pluteus` otherwise. On
-Windows it uses `%LOCALAPPDATA%\pluteus`. Help and usage errors do not open or
-create a library. For `add`, use `--option=VALUE` for literal values that look
-like a recognized option or help flag (for example, `--title=--help`). To import
-a file literally named `--cover`, pass `./--cover`. The Qt, Android and WinUI
-front ends still use the in-memory catalog from `pluteus_repo_create`.
+Windows it uses `%LOCALAPPDATA%\pluteus`. The Qt app uses `--library DIR`, then
+`$PLUTEUS_LIBRARY`, then the XDG data folder. Help and CLI usage errors do not
+open or create a library. For `add`, use `--option=VALUE` for literal values
+that look like a recognized option or help flag (for example, `--title=--help`).
+To import a file literally named `--cover`, pass `./--cover`.
+Android and WinUI still use the in-memory catalog from `pluteus_repo_create`.
 
 ## Linux development checks
 
@@ -134,8 +135,11 @@ tool_dir = /path/to/qt6/libexec
 
 ```sh
 buck2 build //ui/qt:pluteus --show-output
-buck2 run //ui/qt:pluteus
+buck2 run //ui/qt:pluteus -- --library /path/to/library
 ```
+
+The Qt app lists the library's items and shows the selected item's cover and
+photos. Add items and images with the CLI; select **Refresh** to see them.
 
 ## WinUI 3 (native Windows x64)
 

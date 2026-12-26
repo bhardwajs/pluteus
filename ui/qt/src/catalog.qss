@@ -1,3 +1,12 @@
 QLabel#countLabel {
     padding: 12px;
 }
+
+QLabel#coverLabel {
+    border: 1px solid palette(mid);
+    color: palette(placeholder-text);
+}
+
+QLabel#detailsLabel {
+    padding: 0 12px;
+}
