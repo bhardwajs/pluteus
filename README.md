@@ -45,10 +45,13 @@ A catalog is a self-contained library folder:
   from the library folder. Moving the whole folder is safe.
 - Removing an item or image deletes only database records. Media files stay in
   place; there is no cleanup of unreferenced files yet.
-- If a file in `media/` is deleted or damaged, its record stays. The catalog
-  integrity check reports missing or unreadable files and can optionally
-  rehash file contents. Re-importing the original repairs a missing or damaged
-  file; if a directory occupies that path, move it first.
+- If a file in `media/` is deleted or damaged, its record stays. Image views
+  flag missing files. `pluteus check` reports missing or unreadable files and
+  `--rehash` also detects content changes. Re-importing the original repairs a
+  missing or damaged file; if a directory occupies that path, move it first.
+- `check` opens an existing, current-version catalog read-only; it does not
+  create a library or apply schema migrations. Open an older library for
+  writing (for example, with `pluteus list`) before running `check`.
 - The schema version is stored in `PRAGMA user_version` and is upgraded with
   migrations on open. A catalog from a newer version is refused with
   `PLUTEUS_UNSUPPORTED_VERSION`.
@@ -60,7 +63,8 @@ platform default. On Linux it uses `$XDG_DATA_HOME/pluteus` if
 `XDG_DATA_HOME` is absolute, or `$HOME/.local/share/pluteus` otherwise. On
 Windows it uses `%LOCALAPPDATA%\pluteus`. Help and usage errors do not open or
 create a library. For `add`, use `--option=VALUE` for literal values that look
-like a recognized option or help flag (for example, `--title=--help`). The Qt, Android and WinUI
+like a recognized option or help flag (for example, `--title=--help`). To import
+a file literally named `--cover`, pass `./--cover`. The Qt, Android and WinUI
 front ends still use the in-memory catalog from `pluteus_repo_create`.
 
 ## Linux development checks
@@ -76,7 +80,7 @@ pull requests and `v*` tags using Ubuntu 26.04.
 
 ```sh
 buck2 run //cli:pluteus -- help
-buck2 test //core/tests:repository_test //capi/... //cli:output_test
+buck2 test //core:media_test //core/tests:repository_test //capi/... //cli:output_test
 buck2 build '//capi:pluteus_c[static]' '//capi:pluteus_c[shared]'
 ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_core //capi:pluteus_c //cli:pluteus)" compile_commands.json
 ```

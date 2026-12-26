@@ -1,8 +1,9 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <initializer_list>
 #include <memory>
@@ -481,8 +482,15 @@ void test_invalid_arguments(const Executable& executable,
                               "--creator", "--creator", "Artist"}, directory);
     expect_usage(executable, {"--library", missing_arg, "add", "--type", "book", "--title",
                               "--help", "--creator", "Artist"}, directory);
+    expect_usage(executable, {"--library", missing_arg, "image", "remove", "not-an-id"},
+                 directory);
+    for (const auto* filename : {"", "--cover"}) {
+        expect_usage(executable, {"--library", missing_arg, "image", "add", "1", filename},
+                     directory);
+    }
+    expect_usage(executable, {"--library", missing_arg, "check", "--unknown"}, directory);
     if (std::filesystem::exists(missing)) {
-        throw std::runtime_error("malformed add created the missing library directory");
+        throw std::runtime_error("malformed arguments created the missing library directory");
     }
 
     const auto library = directory / "existing";
@@ -534,7 +542,7 @@ void test_remove(const Executable& executable, const std::filesystem::path& dire
     }
 }
 
-void insert_large_notes(const std::filesystem::path& library) {
+auto open_test_catalog(const std::filesystem::path& library) {
     const auto database = path_utf8(library / "catalog.db");
     sqlite3* raw_db = nullptr;
     if (sqlite3_open(database.c_str(), &raw_db) != SQLITE_OK) {
@@ -544,7 +552,40 @@ void insert_large_notes(const std::filesystem::path& library) {
         }
         throw std::runtime_error("could not open test catalog: " + message);
     }
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw_db, sqlite3_close);
+    return std::unique_ptr<sqlite3, decltype(&sqlite3_close)>(raw_db, sqlite3_close);
+}
+
+void test_check_version(const Executable& executable, const std::filesystem::path& directory) {
+    const auto library = directory / "check-version";
+    const auto library_arg = path_utf8(library);
+    const std::vector<std::string> list{"--library", library_arg, "list"};
+    const std::vector<std::string> check{"--library", library_arg, "check"};
+    expect_success(run_captured(executable, list), "", "create version fixture");
+    const auto change_schema = [&](const char* sql) {
+        const auto db = open_test_catalog(library);
+        if (sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
+            throw std::runtime_error(std::string("could not update version fixture: ") +
+                                     sqlite3_errmsg(db.get()));
+        }
+    };
+    const auto expect_version_error = [&](std::string_view guidance) {
+        const auto result = run_captured(executable, check);
+        if (result.exit_code != 1 || result.error.find(guidance) == std::string::npos) {
+            throw std::runtime_error("check did not explain the unsupported catalog version");
+        }
+    };
+    change_schema("DROP TABLE images; PRAGMA user_version = 1");
+    expect_version_error("older catalogs must be opened for writing");
+    expect_success(run_captured(executable, list), "", "migrate older catalog");
+    expect_success(run_captured(executable, check), "All media files are present.",
+                   "check migrated catalog");
+    change_schema("PRAGMA user_version = 999");
+    expect_version_error("newer catalogs require a newer Pluteus");
+}
+
+#ifdef __linux__
+void insert_large_notes(const std::filesystem::path& library) {
+    const auto db = open_test_catalog(library);
     char* error = nullptr;
     if (sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, &error) != SQLITE_OK) {
         const std::string message = error ? error : sqlite3_errmsg(db.get());
@@ -581,7 +622,6 @@ void insert_large_notes(const std::filesystem::path& library) {
     }
 }
 
-#ifdef __linux__
 void test_large_notes(const Executable& executable, const std::string& library_arg,
                       const std::filesystem::path& library) {
     insert_large_notes(library);
@@ -598,6 +638,50 @@ void test_large_notes(const Executable& executable, const std::string& library_a
     }
 }
 #endif
+
+void test_image_output(const Executable& executable, const std::string& library_arg,
+                       const std::filesystem::path& library,
+                       const std::filesystem::path& directory) {
+    const auto source = directory / "--cover";
+    constexpr char png[] = "\x89PNG\r\n\x1a\ncover";
+    {
+        std::ofstream file(source, std::ios::binary);
+        file.write(png, sizeof(png) - 1);
+        file.close();
+        if (!file) {
+            throw std::runtime_error("could not write PNG fixture");
+        }
+    }
+
+    expect_success(run_captured(executable,
+                                {"--library", library_arg, "image", "add", "1", "./--cover"},
+                                false, directory),
+                   "Added image 1.", "image add");
+    const auto media = library / "media";
+    const auto media_arg = path_utf8(media);
+    check_output(executable, {"--library", library_arg, "image", "list", "1"}, media_arg,
+                 "image list");
+    check_output(executable, {"--library", library_arg, "show", "1"}, media_arg, "image show");
+    check_output(executable, {"--library", library_arg, "check"}, "All media files are present.",
+                 "media check");
+
+    std::filesystem::path stored_image;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(media)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".png") {
+            stored_image = entry.path();
+            break;
+        }
+    }
+    if (stored_image.empty() || !std::filesystem::remove(stored_image)) {
+        throw std::runtime_error("could not remove the stored image fixture");
+    }
+
+    const auto result = run_captured(executable, {"--library", library_arg, "check"});
+    if (result.exit_code != 1 || result.output.find(media_arg) == std::string::npos ||
+        result.output.find("missing") == std::string::npos) {
+        throw std::runtime_error("media check did not report the missing Unicode path");
+    }
+}
 
 void test_cli(const Executable& executable) {
     TemporaryDirectory temporary;
@@ -624,6 +708,8 @@ void test_cli(const Executable& executable) {
     test_library_selection(executable, temporary.path);
     test_invalid_arguments(executable, temporary.path);
     test_remove(executable, temporary.path);
+    test_image_output(executable, library_arg, library, temporary.path);
+    test_check_version(executable, temporary.path);
 #if !defined(_WIN32)
     check_broken_pipe(executable, list);
 #endif
