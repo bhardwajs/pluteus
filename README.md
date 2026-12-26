@@ -82,23 +82,28 @@ ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_
 ```
 
 The ABI uses opaque handles and status codes. Open a library with
-`pluteus_repo_open`, or create an in-memory catalog with `pluteus_repo_create`.
+`pluteus_repo_open`, or use `pluteus_repo_open_read_only` for an existing
+current-version catalog without creating or migrating it. Create an in-memory
+catalog with `pluteus_repo_create`.
 Destroy handles with `pluteus_repo_destroy`. The catalog assigns item IDs.
 Views return non-null strings, using empty strings for omitted `external_id`
 and `notes`. Do not free these borrowed strings. They expire on the next
-successful change through the handle (add, update or remove) or on handle
-destruction. The first read starts a snapshot shared by count, lookup and
-enumeration. The next read after a successful change through that handle or
-after reopening starts a fresh snapshot that can see changes from other
-handles. File-backed reads fetch items on demand, but an open read snapshot
-can delay WAL checkpoints. Writes release their own read snapshot before
-attempting a passive checkpoint; other readers can still delay recycling.
-Close idle handles to avoid holding the WAL open. File-backed enumeration
-orders rows by ASCII case-insensitive title, then ID. In-memory enumeration
-fetches rows on demand in insertion (ID) order, even after a title update.
-Use `pluteus_repo_summary_at` for list displays that do not need external IDs
-or notes. It shares the same ordering, snapshot, and borrowed string lifetime
-as full-item enumeration.
+successful change through the handle (add, update, remove, image add or remove)
+or on handle destruction. Problem views expire
+on the next `pluteus_repo_check`. The first read starts a snapshot shared by
+count, lookup and enumeration. The next read after a successful change through
+that handle or after reopening starts a fresh snapshot that can see changes
+from other handles. File-backed reads fetch items on demand, but an open read
+snapshot can delay WAL checkpoints. Writes release their own read snapshot
+before attempting a passive checkpoint; other readers can still delay
+recycling. Close idle handles to avoid holding the WAL open. File-backed
+enumeration orders rows by ASCII case-insensitive title, then ID. In-memory
+enumeration fetches rows on demand in insertion (ID) order, even after a title
+update. Use `pluteus_repo_summary_at` for list displays that do not need
+external IDs or notes. It shares the same ordering, snapshot, and borrowed
+string lifetime as full-item enumeration. Item and image lists are cached per
+handle, so changes made through another handle or process appear after a new
+snapshot or reopening.
 The CLI and Qt targets depend on `//capi:pluteus_c` with `link_style = "static"`
 so Buck2 links the C ABI and core archives into each executable. For native
 consumers outside Buck2, use the self-contained ABI v2 shared library
