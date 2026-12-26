@@ -11,6 +11,7 @@ enum class ErrorCode {
     Io,
     Corrupt,
     UnsupportedVersion,
+    UnsupportedFormat,
     Internal,
 };
 
