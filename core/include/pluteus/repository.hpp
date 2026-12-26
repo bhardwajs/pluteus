@@ -9,7 +9,7 @@
 
 namespace pluteus {
 
-// A catalog library is a folder holding catalog.db.
+// A catalog library is a folder holding catalog.db and a content-addressed media/ tree.
 // Methods throw pluteus::Error, std::filesystem::filesystem_error or std::bad_alloc.
 class CatalogRepository {
 public:
@@ -24,17 +24,21 @@ public:
         // Ordered by title (ASCII case-insensitive), then ID.
         std::optional<CatalogItem> item_at(std::uint64_t index);
         std::optional<CatalogItemSummary> summary_at(std::uint64_t index);
+        std::vector<ImageRecord> images(std::uint64_t item_id) const;
 
     private:
         friend class CatalogRepository;
         struct Impl;
-        explicit ReadSnapshot(const char* db_path);
+        ReadSnapshot(const char* db_path, const std::filesystem::path& media_root);
         std::unique_ptr<Impl> impl_;
     };
 
     enum class WalCheckpoint { Automatic, AfterWrite };
     static CatalogRepository open(const std::filesystem::path& library_dir,
                                   WalCheckpoint checkpoint = WalCheckpoint::Automatic);
+    // Opens and validates a current catalog without creating or migrating it.
+    // Importing images on this handle fails without touching the media tree.
+    static CatalogRepository open_read_only(const std::filesystem::path& library_dir);
     static CatalogRepository in_memory();
 
     CatalogRepository(CatalogRepository&&) noexcept;
@@ -45,6 +49,7 @@ public:
     // Add ignores item.id and returns the assigned ID.
     std::uint64_t add(const CatalogItem& item);
     bool update(const CatalogItem& item);
+    // Deletes the item's image rows; media files are kept.
     bool remove(std::uint64_t id);
     // For AfterWrite, call after each successful mutation and after dropping its read snapshot.
     void checkpoint_wal_if_needed() noexcept;
@@ -62,6 +67,16 @@ public:
 
     // File-backed only. Pins a read transaction until the snapshot is destroyed.
     ReadSnapshot read_snapshot() const;
+
+    // Copies source into the library. A new cover demotes the previous cover to a photo.
+    // Content the item already has returns that image (promoted if a cover is requested) and
+    // restores its file if it is missing or damaged.
+    std::uint64_t add_image(std::uint64_t item_id, ImageRole role,
+                            const std::filesystem::path& source);
+    // Cover first, then photos in insertion order.
+    std::vector<ImageRecord> images(std::uint64_t item_id) const;
+    bool remove_image(std::uint64_t image_id);
+    std::vector<MediaProblem> check(bool rehash) const;
 
     // Absolute; empty for an in-memory repository.
     const std::filesystem::path& library_dir() const noexcept;
