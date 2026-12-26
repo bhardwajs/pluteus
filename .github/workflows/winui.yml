@@ -75,6 +75,8 @@ jobs:
           "%RUNNER_TEMP%\buck2\buck2.exe" build //ui/winui:pluteus ^
             --target-platforms platforms//:windows_x86_64 ^
             --out "%RUNNER_TEMP%\Pluteus.WinUI.msix" || exit /b 1
+          "%RUNNER_TEMP%\buck2\buck2.exe" test //core/tests:repository_test //capi:c_api_test ^
+            --target-platforms platforms//:windows_x86_64 || exit /b 1
           python -c "import sys, zipfile; names = zipfile.ZipFile(sys.argv[1]).namelist(); assert 'pluteus_c_v2.dll' in names and 'pluteus_c.dll' not in names, names" "%RUNNER_TEMP%\Pluteus.WinUI.msix"
 
       - uses: actions/upload-artifact@v6

@@ -6,7 +6,7 @@ A personal media catalog and metadata tracker for books, CDs, and DVDs.
 
 | Layer | Package | Boundary |
 | --- | --- | --- |
-| Core | [`core/`](core/) | C++23 catalog storage (SQLite) and isolated C++ tests. No UI, JNI, or C ABI dependencies. |
+| Core | [`core/`](core/) | C++23 catalog storage (SQLite and media files) and isolated C++ tests. No UI, JNI, or C ABI dependencies. |
 | C ABI | [`capi/`](capi/) | Static and shared library. Only this library wraps core; clients use [`pluteus/c_api.h`](capi/include/pluteus/c_api.h). |
 | Bindings | [`bindings/jni/`](bindings/jni/) | Android arm64 bridge. Links the C ABI statically into `libpluteus_jni.so`. |
 | Front ends | [`cli/`](cli/), [`ui/`](ui/) | CLI, Qt and WinUI use the C ABI; Compose calls the JNI bridge. |
@@ -27,18 +27,44 @@ building it.
 
 ## Catalog library
 
-A catalog is a library folder containing `catalog.db`, an SQLite database in
-WAL mode. The schema version is stored in `PRAGMA user_version` and is
-upgraded with migrations on open. A catalog from a newer version is refused
-with `PLUTEUS_UNSUPPORTED_VERSION`. Core accepts only the shipped `items`
-table, its title index, and SQLite's `sqlite_sequence` table.
+A catalog is a self-contained library folder:
+
+```text
+<library>/
+  catalog.db                    SQLite database (WAL mode) with items and image records
+  media/<ab>/<sha256>.<ext>     Image copies, named by content hash and never modified
+```
+
+- Adding an image copies a regular JPEG, PNG, GIF, WebP or BMP file into `media/`.
+  Before committing its record, Pluteus flushes the copy and syncs its containing
+  directories on POSIX; on Windows it publishes the copy with a write-through
+  move instead of directory sync. Moving or deleting the original file
+  afterwards has no effect, and identical content is stored once. Pluteus does
+  not reuse symlinks or special files as managed copies.
+- The database stores only each image's hash and extension; paths are derived
+  from the library folder. Moving the whole folder is safe.
+- Removing an item or image deletes only database records. Media files stay in
+  place; there is no cleanup of unreferenced files yet.
+- If a file in `media/` is deleted or damaged, its record stays. Image views
+  flag missing files. `pluteus check` reports missing or unreadable files and
+  `--rehash` also detects content changes. Re-importing the original repairs a
+  missing or damaged file; if a directory occupies that path, move it first.
+- `check` opens an existing, current-version catalog read-only; it does not
+  create a library or apply schema migrations. Open an older library for
+  writing (for example, with `pluteus list`) before running `check`.
+- The schema version is stored in `PRAGMA user_version` and is upgraded with
+  migrations on open. A catalog from a newer version is refused with
+  `PLUTEUS_UNSUPPORTED_VERSION`.
+  Core accepts only the shipped catalog tables and indexes, and rejects other
+  schema objects before enabling WAL.
 
 The CLI uses `--library DIR`, then a non-empty `$PLUTEUS_LIBRARY`, then the
 platform default. On Linux it uses `$XDG_DATA_HOME/pluteus` if
 `XDG_DATA_HOME` is absolute, or `$HOME/.local/share/pluteus` otherwise. On
 Windows it uses `%LOCALAPPDATA%\pluteus`. Help and usage errors do not open or
 create a library. For `add`, use `--option=VALUE` for literal values that look
-like a recognized option or help flag (for example, `--title=--help`). The Qt, Android and WinUI
+like a recognized option or help flag (for example, `--title=--help`). To import
+a file literally named `--cover`, pass `./--cover`. The Qt, Android and WinUI
 front ends still use the in-memory catalog from `pluteus_repo_create`.
 
 ## Linux development checks
@@ -60,23 +86,28 @@ ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_
 ```
 
 The ABI uses opaque handles and status codes. Open a library with
-`pluteus_repo_open`, or create an in-memory catalog with `pluteus_repo_create`.
+`pluteus_repo_open`, or use `pluteus_repo_open_read_only` for an existing
+current-version catalog without creating or migrating it. Create an in-memory
+catalog with `pluteus_repo_create`.
 Destroy handles with `pluteus_repo_destroy`. The catalog assigns item IDs.
 Views return non-null strings, using empty strings for omitted `external_id`
 and `notes`. Do not free these borrowed strings. They expire on the next
-successful change through the handle (add, update or remove) or on handle
-destruction. The first read starts a snapshot shared by count, lookup and
-enumeration. The next read after a successful change through that handle or
-after reopening starts a fresh snapshot that can see changes from other
-handles. File-backed reads fetch items on demand, but an open read snapshot
-can delay WAL checkpoints. Writes release their own read snapshot before
-attempting a passive checkpoint; other readers can still delay recycling.
-Close idle handles to avoid holding the WAL open. File-backed enumeration
-orders rows by ASCII case-insensitive title, then ID. In-memory enumeration
-fetches rows on demand in insertion (ID) order, even after a title update.
-Use `pluteus_repo_summary_at` for list displays that do not need external IDs
-or notes. It shares the same ordering, snapshot, and borrowed string lifetime
-as full-item enumeration.
+successful change through the handle (add, update, remove, image add or remove)
+or on handle destruction. Problem views expire
+on the next `pluteus_repo_check`. The first read starts a snapshot shared by
+count, lookup and enumeration. The next read after a successful change through
+that handle or after reopening starts a fresh snapshot that can see changes
+from other handles. File-backed reads fetch items on demand, but an open read
+snapshot can delay WAL checkpoints. Writes release their own read snapshot
+before attempting a passive checkpoint; other readers can still delay
+recycling. Close idle handles to avoid holding the WAL open. File-backed
+enumeration orders rows by ASCII case-insensitive title, then ID. In-memory
+enumeration fetches rows on demand in insertion (ID) order, even after a title
+update. Use `pluteus_repo_summary_at` for list displays that do not need
+external IDs or notes. It shares the same ordering, snapshot, and borrowed
+string lifetime as full-item enumeration. Item and image lists are cached per
+handle, so changes made through another handle or process appear after a new
+snapshot or reopening.
 The CLI and Qt targets depend on `//capi:pluteus_c` with `link_style = "static"`
 so Buck2 links the C ABI and core archives into each executable. For native
 consumers outside Buck2, use the self-contained ABI v2 shared library

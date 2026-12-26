@@ -1,12 +1,16 @@
 cxx_library(
     name = "pluteus_core",
     srcs = [
+        "src/media.cpp",
         "src/repository.cpp",
         "src/schema.cpp",
+        "src/sha256.cpp",
         "src/sqlite.cpp",
     ],
     headers = [
+        "src/media.hpp",
         "src/schema.hpp",
+        "src/sha256.hpp",
         "src/sqlite.hpp",
     ],
     header_namespace = "",
