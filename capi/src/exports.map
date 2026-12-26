@@ -1,6 +1,7 @@
 {
     global:
         pluteus_repo_open;
+        pluteus_repo_open_read_only;
         pluteus_repo_create;
         pluteus_repo_destroy;
         pluteus_repo_add;
@@ -10,5 +11,11 @@
         pluteus_repo_count;
         pluteus_repo_item_at;
         pluteus_repo_summary_at;
+        pluteus_image_add_file;
+        pluteus_image_count;
+        pluteus_image_at;
+        pluteus_image_remove;
+        pluteus_repo_check;
+        pluteus_repo_problem_at;
     local: *;
 };
