@@ -40,6 +40,7 @@ cxx_library(
         "DEFAULT": [],
     }),
     visibility = [
+        "//cli:output_test",
         "//core:",
         "//core/tests:",
     ],

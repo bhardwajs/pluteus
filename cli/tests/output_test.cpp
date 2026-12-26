@@ -1,12 +1,19 @@
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <filesystem>
+#include <iomanip>
 #include <initializer_list>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
+
+#include <sqlite3.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -18,6 +25,9 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 #endif
 
 namespace {
@@ -52,6 +62,21 @@ std::string normalize_newlines(std::string value) {
 
 #ifdef _WIN32
 
+std::wstring widen(const std::string& value) {
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1,
+                                           nullptr, 0);
+    if (length <= 0) {
+        throw std::runtime_error("could not decode CLI argument");
+    }
+    std::wstring result(static_cast<std::size_t>(length), L'\0');
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1, result.data(),
+                             length)) {
+        throw std::runtime_error("could not decode CLI argument");
+    }
+    result.resize(static_cast<std::size_t>(length - 1));
+    return result;
+}
+
 std::wstring quote(const std::wstring& value) {
     std::wstring result = L"\"";
     std::size_t slashes = 0;
@@ -83,7 +108,26 @@ HANDLE inherited_handle(std::FILE* file) {
 }
 
 Result run_process(const std::wstring& executable, std::wstring command_line,
-                   HANDLE stdout_handle, DWORD creation_flags) {
+                   HANDLE stdout_handle, DWORD creation_flags,
+                   const std::filesystem::path& directory = {},
+                   const std::vector<std::string>& environment = {}) {
+    std::wstring environment_block;
+    if (!environment.empty()) {
+        std::vector<std::wstring> variables;
+        for (const auto& variable : environment) {
+            variables.push_back(widen(variable));
+        }
+        if (const auto* root = _wgetenv(L"SystemRoot")) {
+            variables.push_back(std::wstring(L"SYSTEMROOT=") + root);
+        }
+        // The test environment uses uppercase variable names.
+        std::sort(variables.begin(), variables.end());
+        for (const auto& variable : variables) {
+            environment_block.append(variable);
+            environment_block.push_back(L'\0');
+        }
+        creation_flags |= CREATE_UNICODE_ENVIRONMENT;
+    }
     std::FILE* error_capture = std::tmpfile();
     if (!error_capture) {
         throw std::runtime_error("could not create stderr capture file");
@@ -97,7 +141,9 @@ Result run_process(const std::wstring& executable, std::wstring command_line,
     startup.hStdError = error_handle;
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(executable.c_str(), command_line.data(), nullptr, nullptr, TRUE,
-                        creation_flags, nullptr, nullptr, &startup, &process)) {
+                        creation_flags, environment.empty() ? nullptr : environment_block.data(),
+                        directory.empty() ? nullptr : directory.c_str(),
+                        &startup, &process)) {
         std::fclose(error_capture);
         throw std::runtime_error("could not start CLI process");
     }
@@ -116,23 +162,14 @@ Result run_process(const std::wstring& executable, std::wstring command_line,
     return result;
 }
 
-void check_normal_output(const std::wstring& executable) {
-    std::FILE* output_capture = std::tmpfile();
-    if (!output_capture) {
-        throw std::runtime_error("could not create stdout capture file");
+std::wstring cli_command_line(const std::wstring& executable,
+                              const std::vector<std::string>& arguments) {
+    auto command_line = quote(executable);
+    for (const auto& argument : arguments) {
+        command_line.push_back(L' ');
+        command_line.append(quote(widen(argument)));
     }
-    const auto output_handle = inherited_handle(output_capture);
-    auto result = run_process(executable, quote(executable), output_handle, CREATE_NO_WINDOW);
-    result.output = read_file(output_capture);
-    std::fclose(output_capture);
-    constexpr std::string_view expected =
-        "Book: A Book \xE2\x80\x94 An Author (2020)\n"
-        "CD: An Album \xE2\x80\x94 An Artist (2021)\n"
-        "DVD: A Film \xE2\x80\x94 A Director (2022)\n";
-    if (result.exit_code != 0 || normalize_newlines(result.output) != expected ||
-        !result.error.empty()) {
-        throw std::runtime_error("CLI did not produce the expected UTF-8 output");
-    }
+    return command_line;
 }
 
 void check_console_output(const std::wstring& executable, std::wstring command_line,
@@ -185,7 +222,14 @@ void run_in_private_console(const std::wstring& self, const std::wstring& execut
 #else
 
 Result run_cli(const std::filesystem::path& executable, int stdout_fd,
-               std::FILE* stdout_capture) {
+               std::FILE* stdout_capture, const std::vector<std::string>& arguments = {},
+               bool limit_address_space = false, const std::filesystem::path& directory = {},
+               std::vector<std::string> environment = {}) {
+    std::vector<char*> envp;
+    for (auto& variable : environment) {
+        envp.push_back(variable.data());
+    }
+    envp.push_back(nullptr);
     std::FILE* error_capture = std::tmpfile();
     if (!error_capture) {
         throw std::runtime_error("could not create stderr capture file");
@@ -196,11 +240,36 @@ Result run_cli(const std::filesystem::path& executable, int stdout_fd,
         throw std::runtime_error("could not fork CLI process");
     }
     if (child == 0) {
-        if (dup2(stdout_fd, STDOUT_FILENO) < 0 ||
+        if ((!directory.empty() && chdir(directory.c_str()) != 0) ||
+            dup2(stdout_fd, STDOUT_FILENO) < 0 ||
             dup2(fileno(error_capture), STDERR_FILENO) < 0) {
             _exit(126);
         }
-        execl(executable.c_str(), executable.c_str(), static_cast<char*>(nullptr));
+#ifdef __linux__
+        if (limit_address_space) {
+            const struct rlimit limit{64 * 1024 * 1024, 64 * 1024 * 1024};
+            if (setrlimit(RLIMIT_AS, &limit) != 0) {
+                _exit(126);
+            }
+        }
+#else
+        (void)limit_address_space;
+#endif
+        std::vector<std::string> values;
+        values.reserve(arguments.size() + 1);
+        values.push_back(executable.string());
+        values.insert(values.end(), arguments.begin(), arguments.end());
+        std::vector<char*> argv;
+        argv.reserve(values.size() + 1);
+        for (auto& value : values) {
+            argv.push_back(value.data());
+        }
+        argv.push_back(nullptr);
+        if (environment.empty()) {
+            execv(executable.c_str(), argv.data());
+        } else {
+            execve(executable.c_str(), argv.data(), envp.data());
+        }
         _exit(127);
     }
     int status = 0;
@@ -219,30 +288,14 @@ Result run_cli(const std::filesystem::path& executable, int stdout_fd,
     return result;
 }
 
-void check_normal_output(const std::filesystem::path& executable) {
-    std::FILE* output_capture = std::tmpfile();
-    if (!output_capture) {
-        throw std::runtime_error("could not create stdout capture file");
-    }
-    const auto result = run_cli(executable, fileno(output_capture), output_capture);
-    std::fclose(output_capture);
-    constexpr std::string_view expected =
-        "Book: A Book \xE2\x80\x94 An Author (2020)\n"
-        "CD: An Album \xE2\x80\x94 An Artist (2021)\n"
-        "DVD: A Film \xE2\x80\x94 A Director (2022)\n";
-    if (result.exit_code != 0 || normalize_newlines(result.output) != expected ||
-        !result.error.empty()) {
-        throw std::runtime_error("CLI did not produce the expected UTF-8 output");
-    }
-}
-
 #ifdef __linux__
-void check_full_device(const std::filesystem::path& executable) {
+void check_full_device(const std::filesystem::path& executable,
+                       const std::vector<std::string>& arguments) {
     const int full = open("/dev/full", O_WRONLY | O_CLOEXEC);
     if (full < 0) {
         throw std::runtime_error("could not open /dev/full");
     }
-    const auto result = run_cli(executable, full, nullptr);
+    const auto result = run_cli(executable, full, nullptr, arguments);
     close(full);
     if (result.exit_code != 1 ||
         result.error.find("could not write to stdout") == std::string::npos) {
@@ -251,13 +304,14 @@ void check_full_device(const std::filesystem::path& executable) {
 }
 #endif
 
-void check_broken_pipe(const std::filesystem::path& executable) {
+void check_broken_pipe(const std::filesystem::path& executable,
+                       const std::vector<std::string>& arguments) {
     int pipe_fds[2];
     if (pipe(pipe_fds) != 0) {
         throw std::runtime_error("could not create broken-pipe test");
     }
     close(pipe_fds[0]);
-    const auto result = run_cli(executable, pipe_fds[1], nullptr);
+    const auto result = run_cli(executable, pipe_fds[1], nullptr, arguments);
     close(pipe_fds[1]);
     if (result.exit_code != 1 ||
         result.error.find("could not write to stdout") == std::string::npos) {
@@ -266,6 +320,317 @@ void check_broken_pipe(const std::filesystem::path& executable) {
 }
 
 #endif
+
+#ifdef _WIN32
+using Executable = std::wstring;
+#else
+using Executable = std::filesystem::path;
+#endif
+
+std::string path_utf8(const std::filesystem::path& path) {
+    const auto value = path.u8string();
+    return {reinterpret_cast<const char*>(value.data()), value.size()};
+}
+
+Result run_captured(const Executable& executable, const std::vector<std::string>& arguments,
+                    bool limit_address_space = false, const std::filesystem::path& directory = {},
+                    const std::vector<std::string>& environment = {}) {
+    std::FILE* output_capture = std::tmpfile();
+    if (!output_capture) {
+        throw std::runtime_error("could not create stdout capture file");
+    }
+#ifdef _WIN32
+    (void)limit_address_space;
+    const auto output_handle = inherited_handle(output_capture);
+    auto result = run_process(executable, cli_command_line(executable, arguments), output_handle,
+                              CREATE_NO_WINDOW, directory, environment);
+    result.output = read_file(output_capture);
+#else
+    const auto result = run_cli(executable, fileno(output_capture), output_capture, arguments,
+                                limit_address_space, directory, environment);
+#endif
+    std::fclose(output_capture);
+    return result;
+}
+
+struct TemporaryDirectory {
+    std::filesystem::path path;
+
+    TemporaryDirectory() {
+        const auto parent = std::filesystem::temp_directory_path();
+        const auto seed = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (unsigned attempt = 0; attempt < 100; ++attempt) {
+            path = parent / ("pluteus-cli-test-" + std::to_string(seed) + "-" +
+                             std::to_string(attempt));
+            std::error_code error;
+            if (std::filesystem::create_directory(path, error)) {
+                return;
+            }
+            if (error && error != std::errc::file_exists) {
+                throw std::filesystem::filesystem_error("create test directory", path, error);
+            }
+        }
+        throw std::runtime_error("could not create a unique test directory");
+    }
+
+    ~TemporaryDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+};
+
+void expect_success(const Result& result, std::string_view expected,
+                    std::string_view context) {
+    const auto output = normalize_newlines(result.output);
+    if (result.exit_code != 0 || output.find(expected) == std::string::npos ||
+        !result.error.empty()) {
+        throw std::runtime_error(std::string(context) + " did not produce expected output");
+    }
+}
+
+void check_output(const Executable& executable, const std::vector<std::string>& arguments,
+                 std::string_view expected, std::string_view context) {
+    expect_success(run_captured(executable, arguments), expected, context);
+#if defined(__linux__) && !defined(_WIN32)
+    check_full_device(executable, arguments);
+#endif
+}
+
+void expect_library(const Executable& executable, const std::vector<std::string>& arguments,
+                    const std::vector<std::string>& environment,
+                    const std::filesystem::path& directory,
+                    const std::filesystem::path& selected,
+                    std::initializer_list<std::filesystem::path> unselected,
+                    std::string_view context) {
+    expect_success(run_captured(executable, arguments, false, directory, environment), "",
+                   context);
+    if (!std::filesystem::is_regular_file(selected / "catalog.db")) {
+        throw std::runtime_error(std::string(context) + " did not create the expected catalog");
+    }
+    for (const auto& candidate : unselected) {
+        if (std::filesystem::exists(candidate)) {
+            throw std::runtime_error(std::string(context) + " created an unselected library");
+        }
+    }
+}
+
+void test_library_selection(const Executable& executable, const std::filesystem::path& directory) {
+#ifdef _WIN32
+    const auto platform_root = directory / "local-app-data";
+    const auto platform_library = platform_root / "pluteus";
+    const auto platform_env = "LOCALAPPDATA=" + path_utf8(platform_root);
+    expect_library(executable, {"list"}, {platform_env}, directory, platform_library, {},
+                   "LOCALAPPDATA fallback");
+    const auto unused_root = directory / "unused-local-app-data";
+    const auto unused_platform = unused_root / "pluteus";
+    const auto unused_env = "LOCALAPPDATA=" + path_utf8(unused_root);
+#else
+    const auto home = directory / "home";
+    const auto xdg = directory / "xdg";
+    const auto home_library = home / ".local/share/pluteus";
+    const auto xdg_library = xdg / "pluteus";
+    const auto home_env = "HOME=" + path_utf8(home);
+    expect_library(executable, {"list"}, {home_env, "XDG_DATA_HOME=" + path_utf8(xdg)},
+                   directory, xdg_library, {home_library}, "XDG_DATA_HOME precedence");
+    expect_library(executable, {"list"}, {home_env, "XDG_DATA_HOME=relative-xdg"}, directory,
+                   home_library, {directory / "relative-xdg"}, "HOME fallback for relative XDG");
+    const auto unused_root = directory / "unused-xdg";
+    const auto unused_platform = unused_root / "pluteus";
+    const auto unused_env = "XDG_DATA_HOME=" + path_utf8(unused_root);
+#endif
+    const auto env_library = directory / std::filesystem::path(u8"env-\u03A9");
+    const auto unused_library = directory / "unused-env";
+    const auto explicit_library = directory / "explicit";
+    expect_library(executable, {"list"}, {unused_env, "PLUTEUS_LIBRARY=" + path_utf8(env_library)},
+                   directory, env_library, {unused_platform}, "PLUTEUS_LIBRARY precedence");
+    expect_library(executable, {"--library", path_utf8(explicit_library), "list"},
+                   {unused_env, "PLUTEUS_LIBRARY=" + path_utf8(unused_library)}, directory,
+                   explicit_library, {unused_library, unused_platform}, "--library precedence");
+}
+
+void expect_usage(const Executable& executable, const std::vector<std::string>& arguments,
+                  const std::filesystem::path& directory) {
+    const auto result = run_captured(executable, arguments, false, directory);
+    if (result.exit_code != 2) {
+        throw std::runtime_error("invalid CLI arguments did not return usage status 2");
+    }
+}
+
+void test_invalid_arguments(const Executable& executable,
+                            const std::filesystem::path& directory) {
+    const auto missing = directory / "missing";
+    const auto missing_arg = path_utf8(missing);
+    for (const auto& command :
+         std::vector<std::vector<std::string>>{{"--library", missing_arg, "help"},
+                                                {"--library", missing_arg, "--help"}}) {
+        const auto result = run_captured(executable, command);
+        expect_success(result, "Usage: pluteus", "side-effect-free help");
+        if (std::filesystem::exists(missing)) {
+            throw std::runtime_error("help created the missing library directory");
+        }
+    }
+
+    for (const auto* value : {"--help", "-h", "help", "--library"}) {
+        expect_usage(executable, {"--library", value}, directory);
+        if (std::filesystem::exists(directory / value)) {
+            throw std::runtime_error("--library with an invalid value created a directory");
+        }
+    }
+
+    expect_usage(executable, {"--library", missing_arg, "add", "--type", "book", "--title",
+                              "--creator", "--creator", "Artist"}, directory);
+    expect_usage(executable, {"--library", missing_arg, "add", "--type", "book", "--title",
+                              "--help", "--creator", "Artist"}, directory);
+    if (std::filesystem::exists(missing)) {
+        throw std::runtime_error("malformed add created the missing library directory");
+    }
+
+    const auto library = directory / "existing";
+    const auto library_arg = path_utf8(library);
+    const std::vector<std::string> prefix{"--library", library_arg};
+    expect_success(run_captured(executable,
+                                {"--library", library_arg, "add", "--type", "book", "--title",
+                                 "Original", "--creator", "Author"}),
+                   "Added item 1.", "add");
+    const auto before = run_captured(executable, {prefix[0], prefix[1], "list"});
+    expect_success(before, "Original", "initial list");
+    expect_usage(executable, {"--library", library_arg, "add", "--type", "book", "--title",
+                              "--creator", "--creator", "Artist"}, directory);
+    expect_usage(executable, {"--library", library_arg, "add", "--type=book", "--title",
+                              "--creator=Wrong", "--creator=Artist"}, directory);
+    for (const auto* flag : {"--help", "-h", "--library", "--library=elsewhere"}) {
+        expect_usage(executable, {"--library", library_arg, "add", "--type", "book", "--title",
+                                  flag, "--creator", "Artist"}, directory);
+    }
+    const auto after = run_captured(executable, {prefix[0], prefix[1], "list"});
+    expect_success(after, "Original", "list after invalid arguments");
+    if (normalize_newlines(before.output) != normalize_newlines(after.output)) {
+        throw std::runtime_error("malformed add changed an existing catalog");
+    }
+
+    expect_success(run_captured(executable,
+                                {"--library", library_arg, "add", "--type=book",
+                                 "--title=--help", "--creator=Artist"}),
+                   "Added item 2.", "equals-style add");
+    const auto list = run_captured(executable, {prefix[0], prefix[1], "list"});
+    expect_success(list, "\t--help \xE2\x80\x94 Artist", "equals-style list");
+}
+
+void test_remove(const Executable& executable, const std::filesystem::path& directory) {
+    const auto library = path_utf8(directory / "remove");
+    expect_success(run_captured(executable, {"--library", library, "add", "--type", "book",
+                                            "--title", "Remove me", "--creator", "Author"}),
+                   "Added item 1.", "add item for removal");
+    const std::vector<std::string> remove{"--library", library, "remove", "1"};
+    expect_success(run_captured(executable, remove), "", "remove item");
+    expect_success(run_captured(executable, {"--library", library, "list"}),
+                   "The catalog is empty.", "list after removal");
+    for (const auto* command : {"show", "remove"}) {
+        const auto result = run_captured(executable, {"--library", library, command, "1"});
+        if (result.exit_code != 1 || !result.output.empty() ||
+            result.error.find("item 1: not found") == std::string::npos) {
+            throw std::runtime_error(std::string(command) + " did not report the removed item");
+        }
+    }
+}
+
+void insert_large_notes(const std::filesystem::path& library) {
+    const auto database = path_utf8(library / "catalog.db");
+    sqlite3* raw_db = nullptr;
+    if (sqlite3_open(database.c_str(), &raw_db) != SQLITE_OK) {
+        const std::string message = raw_db ? sqlite3_errmsg(raw_db) : "could not allocate database";
+        if (raw_db) {
+            sqlite3_close(raw_db);
+        }
+        throw std::runtime_error("could not open test catalog: " + message);
+    }
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw_db, sqlite3_close);
+    char* error = nullptr;
+    if (sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, &error) != SQLITE_OK) {
+        const std::string message = error ? error : sqlite3_errmsg(db.get());
+        sqlite3_free(error);
+        throw std::runtime_error("could not begin large-catalog fixture: " + message);
+    }
+    sqlite3_stmt* raw_statement = nullptr;
+    constexpr auto sql =
+        "INSERT INTO items(type, title, creator, release_year, external_id, notes) "
+        "VALUES(0, ?, 'Creator', 2025, 'hidden-id', ?)";
+    if (sqlite3_prepare_v2(db.get(), sql, -1, &raw_statement, nullptr) != SQLITE_OK) {
+        throw std::runtime_error("could not prepare large-catalog fixture");
+    }
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(raw_statement,
+                                                                               sqlite3_finalize);
+    const std::string notes(128 * 1024, '0');
+    for (int index = 1; index <= 768; ++index) {
+        std::ostringstream title;
+        title << "Title " << std::setw(4) << std::setfill('0') << index;
+        if (sqlite3_bind_text(statement.get(), 1, title.str().c_str(), -1, SQLITE_TRANSIENT) !=
+                SQLITE_OK ||
+            sqlite3_bind_text(statement.get(), 2, notes.data(), static_cast<int>(notes.size()),
+                              SQLITE_STATIC) != SQLITE_OK ||
+            sqlite3_step(statement.get()) != SQLITE_DONE) {
+            throw std::runtime_error("could not insert large-catalog fixture row");
+        }
+        sqlite3_reset(statement.get());
+        sqlite3_clear_bindings(statement.get());
+    }
+    if (sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, &error) != SQLITE_OK) {
+        const std::string message = error ? error : sqlite3_errmsg(db.get());
+        sqlite3_free(error);
+        throw std::runtime_error("could not commit large-catalog fixture: " + message);
+    }
+}
+
+#ifdef __linux__
+void test_large_notes(const Executable& executable, const std::string& library_arg,
+                      const std::filesystem::path& library) {
+    insert_large_notes(library);
+    const auto result = run_captured(executable, {"--library", library_arg, "list"}, true);
+    std::ostringstream expected;
+    for (int index = 1; index <= 768; ++index) {
+        expected << index + 1 << "\tBook\tTitle " << std::setw(4) << std::setfill('0') << index
+                 << " \xE2\x80\x94 Creator (2025)\n";
+    }
+    expected << "1\tCD\tUnicode \xCE\xA9 \xF0\x9F\x92\xBF \xE2\x80\x94 Artist (0)\n";
+    if (result.exit_code != 0 || normalize_newlines(result.output) != expected.str() ||
+        !result.error.empty()) {
+        throw std::runtime_error("listing did not return ordered summaries under the memory cap");
+    }
+}
+#endif
+
+void test_cli(const Executable& executable) {
+    TemporaryDirectory temporary;
+    const auto library = temporary.path / std::filesystem::path(u8"catalog-\u03A9");
+    const auto library_arg = path_utf8(library);
+    const std::vector<std::string> prefix{"--library", library_arg};
+    expect_success(run_captured(executable,
+                                {"--library", library_arg, "add", "--type", "cd", "--title",
+                                 "Unicode \xCE\xA9 \xF0\x9F\x92\xBF", "--creator", "Artist"}),
+                   "Added item 1.", "Unicode add");
+    const auto list = std::vector<std::string>{"--library", library_arg, "list"};
+    const auto show = std::vector<std::string>{"--library", library_arg, "show", "1"};
+    const auto help = std::vector<std::string>{"--library", library_arg, "help"};
+    check_output(executable, list, "Unicode \xCE\xA9 \xF0\x9F\x92\xBF", "list");
+    check_output(executable, show, "Unicode \xCE\xA9 \xF0\x9F\x92\xBF", "show");
+#ifdef _WIN32
+    check_console_output(executable, cli_command_line(executable, show), {
+        L"ID:          1",
+        L"Type:        CD",
+        L"Title:       Unicode \u03A9",
+    });
+#endif
+    check_output(executable, help, "Usage: pluteus", "help");
+    test_library_selection(executable, temporary.path);
+    test_invalid_arguments(executable, temporary.path);
+    test_remove(executable, temporary.path);
+#if !defined(_WIN32)
+    check_broken_pipe(executable, list);
+#endif
+#ifdef __linux__
+    test_large_notes(executable, library_arg, library);
+#endif
+}
 
 } // namespace
 
@@ -277,12 +642,7 @@ int main(int argc, char** argv) {
     try {
 #ifdef _WIN32
         if (argc == 3 && std::wstring_view(argv[1]) == L"--private-console") {
-            check_normal_output(argv[2]);
-            check_console_output(argv[2], quote(argv[2]), {
-                L"Book: A Book \u2014 An Author (2020)",
-                L"CD: An Album \u2014 An Artist (2021)",
-                L"DVD: A Film \u2014 A Director (2022)",
-            });
+            test_cli(argv[2]);
             return EXIT_SUCCESS;
         }
 #endif
@@ -290,17 +650,13 @@ int main(int argc, char** argv) {
             throw std::runtime_error("expected the CLI executable path");
         }
 #ifdef _WIN32
-        run_in_private_console(argv[0], argv[1]);
+        run_in_private_console(std::filesystem::absolute(argv[0]).wstring(),
+                               std::filesystem::absolute(argv[1]).wstring());
 #else
-        const std::filesystem::path executable(argv[1]);
-        check_normal_output(executable);
-#ifdef __linux__
-        check_full_device(executable);
-#endif
-        check_broken_pipe(executable);
+        test_cli(std::filesystem::absolute(argv[1]));
 #endif
     } catch (const std::exception& error) {
-        std::fprintf(stderr, "CLI output test failed: %s\n", error.what());
+        std::fprintf(stderr, "CLI test failed: %s\n", error.what());
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;

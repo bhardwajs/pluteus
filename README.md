@@ -31,8 +31,15 @@ A catalog is a library folder containing `catalog.db`, an SQLite database in
 WAL mode. The schema version is stored in `PRAGMA user_version` and is
 upgraded with migrations on open. A catalog from a newer version is refused
 with `PLUTEUS_UNSUPPORTED_VERSION`. Core accepts only the shipped `items`
-table, its title index, and SQLite's `sqlite_sequence` table. The front ends
-still use in-memory catalogs.
+table, its title index, and SQLite's `sqlite_sequence` table.
+
+The CLI uses `--library DIR`, then a non-empty `$PLUTEUS_LIBRARY`, then the
+platform default. On Linux it uses `$XDG_DATA_HOME/pluteus` if
+`XDG_DATA_HOME` is absolute, or `$HOME/.local/share/pluteus` otherwise. On
+Windows it uses `%LOCALAPPDATA%\pluteus`. Help and usage errors do not open or
+create a library. For `add`, use `--option=VALUE` for literal values that look
+like a recognized option or help flag (for example, `--title=--help`). The Qt, Android and WinUI
+front ends still use the in-memory catalog from `pluteus_repo_create`.
 
 ## Linux development checks
 
@@ -46,7 +53,7 @@ GitHub Actions builds the Qt application and runs the core, C ABI, and CLI tests
 pull requests and `v*` tags using Ubuntu 26.04.
 
 ```sh
-buck2 run //cli:pluteus
+buck2 run //cli:pluteus -- help
 buck2 test //core/tests:repository_test //capi/... //cli:output_test
 buck2 build '//capi:pluteus_c[static]' '//capi:pluteus_c[shared]'
 ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_core //capi:pluteus_c //cli:pluteus)" compile_commands.json

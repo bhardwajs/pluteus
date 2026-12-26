@@ -1,25 +1,53 @@
 #include "pluteus/c_api.h"
 
+#include <algorithm>
+#include <charconv>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <map>
 #include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-
-#include <algorithm>
-#include <limits>
 #include <sstream>
-#include <string>
-#include <string_view>
 #else
 #include <csignal>
 #endif
 
 namespace {
+
+constexpr int kFailure = 1;
+constexpr int kUsage = 2;
+
+constexpr std::string_view kHelp = R"(Usage: pluteus [--library DIR] [COMMAND]
+
+Commands:
+  list                                  List catalog items (default)
+  add --type book|cd|dvd --title TITLE --creator NAME
+      [--year YEAR] [--external-id ID] [--notes TEXT]
+      Use --option=VALUE when VALUE starts with an option name.
+  show ID                               Show an item
+  remove ID                             Remove an item
+  help                                  Show this help
+
+The library is --library DIR, else $PLUTEUS_LIBRARY, else:
+  Windows: %LOCALAPPDATA%\pluteus
+  Linux:   $XDG_DATA_HOME/pluteus (default ~/.local/share/pluteus)
+)";
+
+using Repo = std::unique_ptr<pluteus_repo_t, decltype(&pluteus_repo_destroy)>;
+using Args = std::span<char* const>;
 
 #ifdef _WIN32
 bool write_console(HANDLE handle, std::string_view text) {
@@ -76,56 +104,315 @@ void write_output(std::ostream& stream, const auto&... parts) {
     (stream << ... << parts);
 }
 
-bool check(pluteus_status_t status, const char* operation) {
+const char* describe(pluteus_status_t status) {
+    switch (status) {
+    case PLUTEUS_INVALID_ARGUMENT:
+        return "invalid argument";
+    case PLUTEUS_OUT_OF_MEMORY:
+        return "out of memory";
+    case PLUTEUS_OUT_OF_RANGE:
+        return "out of range";
+    case PLUTEUS_NOT_FOUND:
+        return "not found";
+    case PLUTEUS_IO_ERROR:
+        return "file or database I/O error";
+    case PLUTEUS_CORRUPT:
+        return "the catalog database is damaged or is not a Pluteus catalog";
+    case PLUTEUS_UNSUPPORTED_VERSION:
+        return "the catalog was written by a newer version of Pluteus";
+    default:
+        return "internal error";
+    }
+}
+
+bool check(pluteus_status_t status, std::string_view operation) {
     if (status == PLUTEUS_OK) {
         return true;
     }
-    write_output(std::cerr, operation, " failed (status ", status, ")\n");
+    write_output(std::cerr, "pluteus: ", operation, ": ", describe(status), '\n');
     return false;
 }
 
-int run_demo() {
+int usage(std::string_view message) {
+    write_output(std::cerr, "pluteus: ", message, "\nRun 'pluteus help' for usage.\n");
+    return kUsage;
+}
+
+template <typename T>
+std::optional<T> parse_number(std::string_view text) {
+    T value{};
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc() || end != text.data() + text.size()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+#ifdef _WIN32
+std::string utf8_from_wide(const wchar_t* text) {
+    const int required = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, nullptr, 0,
+                                              nullptr, nullptr);
+    if (required <= 0) {
+        throw std::runtime_error("text is not valid Unicode");
+    }
+    std::string result(static_cast<std::size_t>(required), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, result.data(), required,
+                            nullptr, nullptr) != required) {
+        throw std::runtime_error("could not convert text to UTF-8");
+    }
+    result.pop_back();
+    return result;
+}
+#endif
+
+std::optional<std::string> default_library() {
+#ifdef _WIN32
+    if (const wchar_t* dir = _wgetenv(L"PLUTEUS_LIBRARY"); dir && *dir) {
+        return utf8_from_wide(dir);
+    }
+    if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA"); local && *local) {
+        return utf8_from_wide(local) + "\\pluteus";
+    }
+    return std::nullopt;
+#else
+    if (const char* dir = std::getenv("PLUTEUS_LIBRARY"); dir && *dir) {
+        return dir;
+    }
+    // XDG requires an absolute path; relative values are ignored.
+    if (const char* data = std::getenv("XDG_DATA_HOME"); data && *data == '/') {
+        return std::string(data) + "/pluteus";
+    }
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return std::string(home) + "/.local/share/pluteus";
+    }
+    return std::nullopt;
+#endif
+}
+
+const char* type_name(int32_t type) {
+    switch (type) {
+    case PLUTEUS_MEDIA_BOOK:
+        return "Book";
+    case PLUTEUS_MEDIA_CD:
+        return "CD";
+    default:
+        return "DVD";
+    }
+}
+
+std::optional<int32_t> parse_type(std::string_view text) {
+    if (text == "book") {
+        return PLUTEUS_MEDIA_BOOK;
+    }
+    if (text == "cd") {
+        return PLUTEUS_MEDIA_CD;
+    }
+    if (text == "dvd") {
+        return PLUTEUS_MEDIA_DVD;
+    }
+    return std::nullopt;
+}
+
+int with_library(const std::optional<std::string>& library_override, auto&& operation) {
+    const auto library = library_override ? library_override : default_library();
+    if (!library || library->empty()) {
+        return usage("cannot find a library folder; pass --library DIR");
+    }
     pluteus_repo_t* raw_repo = nullptr;
-    if (!check(pluteus_repo_create(&raw_repo), "Create catalog")) {
-        return EXIT_FAILURE;
+    if (!check(pluteus_repo_open(library->c_str(), &raw_repo), "open library " + *library)) {
+        return kFailure;
     }
-    const std::unique_ptr<pluteus_repo_t, decltype(&pluteus_repo_destroy)> repo(
-        raw_repo, pluteus_repo_destroy);
-    if (!check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_BOOK, "A Book", "An Author", 2020,
-                                nullptr, nullptr, nullptr), "Add book") ||
-        !check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_CD, "An Album", "An Artist", 2021,
-                                nullptr, nullptr, nullptr), "Add album") ||
-        !check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_DVD, "A Film", "A Director", 2022,
-                                nullptr, nullptr, nullptr), "Add film")) {
-        return EXIT_FAILURE;
-    }
+    const Repo repo(raw_repo, pluteus_repo_destroy);
+    return operation(repo.get());
+}
+
+bool is_add_option(std::string_view name) {
+    return name == "--type" || name == "--title" || name == "--creator" ||
+           name == "--year" || name == "--external-id" || name == "--notes";
+}
+
+std::string_view option_name(std::string_view argument) {
+    return argument.substr(0, argument.find('='));
+}
+
+bool is_help(std::string_view argument) {
+    return argument == "help" || argument == "--help" || argument == "-h";
+}
+
+bool is_global_option(std::string_view name) {
+    return name == "--library" || name == "--help" || name == "-h";
+}
+
+bool is_add_value_option(std::string_view argument) {
+    const auto name = option_name(argument);
+    return is_add_option(name) || is_global_option(name);
+}
+
+int list_items(pluteus_repo_t* repo) {
     uint64_t count = 0;
-    if (!check(pluteus_repo_count(repo.get(), &count), "Count catalog items")) {
-        return EXIT_FAILURE;
+    if (!check(pluteus_repo_count(repo, &count), "count items")) {
+        return kFailure;
+    }
+    if (count == 0) {
+        write_output(std::cout, "The catalog is empty.\n");
     }
     for (uint64_t index = 0; index < count && std::cout; ++index) {
-        pluteus_item_view_t item{};
-        if (!check(pluteus_repo_item_at(repo.get(), index, &item), "Read catalog item")) {
-            return EXIT_FAILURE;
+        pluteus_item_summary_t item{};
+        if (!check(pluteus_repo_summary_at(repo, index, &item), "read item")) {
+            return kFailure;
         }
-        const char* type = item.type == PLUTEUS_MEDIA_BOOK ? "Book" :
-                           item.type == PLUTEUS_MEDIA_CD ? "CD" : "DVD";
-        write_output(std::cout, type, ": ", item.title, " — ", item.creator, " (",
-                     item.release_year, ")\n");
+        write_output(std::cout, item.id, '\t', type_name(item.type), '\t', item.title, " — ",
+                     item.creator, " (", item.release_year, ")\n");
     }
     return EXIT_SUCCESS;
 }
 
-} // namespace
+int add_item(const std::optional<std::string>& library, Args args) {
+    std::map<std::string_view, std::string_view> options;
+    for (std::size_t index = 1; index < args.size();) {
+        const std::string_view argument = args[index];
+        const auto equal = argument.find('=');
+        const auto name = option_name(argument);
+        if (!is_add_option(name)) {
+            return usage("unknown option for add: " + std::string(name));
+        }
+        std::string_view value;
+        if (equal != std::string_view::npos) {
+            value = argument.substr(equal + 1);
+            ++index;
+        } else if (index + 1 >= args.size() || is_add_value_option(args[index + 1])) {
+            return usage("missing value for " + std::string(name));
+        } else {
+            value = args[index + 1];
+            index += 2;
+        }
+        if (options.contains(name)) {
+            return usage("duplicate option for add: " + std::string(name));
+        }
+        options[name] = value;
+    }
+    const auto type = parse_type(options["--type"]);
+    if (!type) {
+        return usage("add requires --type book, cd or dvd");
+    }
+    if (!options.contains("--title") || !options.contains("--creator")) {
+        return usage("add requires --title and --creator");
+    }
+    std::optional<int32_t> year = 0;
+    if (options.contains("--year")) {
+        year = parse_number<int32_t>(options["--year"]);
+        if (!year) {
+            return usage("--year must be a whole number");
+        }
+    }
+    const std::string title(options["--title"]);
+    const std::string creator(options["--creator"]);
+    const std::string external_id(options["--external-id"]);
+    const std::string notes(options["--notes"]);
+    return with_library(library, [&](pluteus_repo_t* repo) {
+        uint64_t id = 0;
+        if (!check(pluteus_repo_add(repo, *type, title.c_str(), creator.c_str(), *year,
+                                    external_id.c_str(), notes.c_str(), &id),
+                   "add item")) {
+            return kFailure;
+        }
+        write_output(std::cout, "Added item ", id, ".\n");
+        return EXIT_SUCCESS;
+    });
+}
 
-int main() {
+int show_item(pluteus_repo_t* repo, uint64_t id) {
+    pluteus_item_view_t item{};
+    if (!check(pluteus_repo_get(repo, id, &item), "item " + std::to_string(id))) {
+        return kFailure;
+    }
+    write_output(std::cout, "ID:          ", item.id, "\nType:        ", type_name(item.type),
+                 "\nTitle:       ", item.title, "\nCreator:     ", item.creator,
+                 "\nYear:        ", item.release_year, "\nExternal ID: ", item.external_id,
+                 "\nNotes:       ", item.notes, '\n');
+    return EXIT_SUCCESS;
+}
+
+int run(const std::optional<std::string>& library, Args args) {
+    const std::string_view command = args.empty() ? "list" : args[0];
+    if (command == "list") {
+        if (args.size() > 1) {
+            return usage("list takes no arguments");
+        }
+        return with_library(library, list_items);
+    }
+    if (command == "add") {
+        return add_item(library, args);
+    }
+    if (command == "show" || command == "remove") {
+        const auto id = args.size() == 2 ? parse_number<uint64_t>(args[1]) : std::nullopt;
+        if (!id || *id == 0 || *id > std::numeric_limits<int64_t>::max()) {
+            return usage(std::string(command) + " requires an item ID");
+        }
+        return with_library(library, [&](pluteus_repo_t* repo) {
+            if (command == "show") {
+                return show_item(repo, *id);
+            }
+            return check(pluteus_repo_remove(repo, *id), "item " + std::to_string(*id))
+                       ? EXIT_SUCCESS
+                       : kFailure;
+        });
+    }
+    return usage("unknown command: " + std::string(command));
+}
+
+int dispatch(Args args) {
+    std::optional<std::string> library;
+    if (!args.empty() && std::string_view(args[0]) == "--library") {
+        if (args.size() < 2 || std::string_view(args[1]).empty() ||
+            std::string_view(args[1]) == "help" || is_global_option(option_name(args[1]))) {
+            return usage("--library requires a directory");
+        }
+        library = args[1];
+        args = args.subspan(2);
+    }
+    if (!args.empty() && is_help(args[0])) {
+        write_output(std::cout, kHelp);
+        return EXIT_SUCCESS;
+    }
+    return run(library, args);
+}
+
+int run_cli(int argc, char** argv) {
 #ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
 #endif
-    const auto result = run_demo();
+    const auto result = dispatch(Args(argv + 1, static_cast<std::size_t>(argc - 1)));
     if (!std::cout.flush()) {
         write_output(std::cerr, "pluteus: could not write to stdout\n");
-        return EXIT_FAILURE;
+        return kFailure;
     }
     return result;
 }
+
+} // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** wide_argv) {
+    try {
+        std::vector<std::string> storage;
+        std::vector<char*> argv;
+        storage.reserve(static_cast<std::size_t>(argc));
+        argv.reserve(static_cast<std::size_t>(argc));
+        for (int index = 0; index < argc; ++index) {
+            storage.push_back(utf8_from_wide(wide_argv[index]));
+        }
+        for (auto& argument : storage) {
+            argv.push_back(argument.data());
+        }
+        return run_cli(argc, argv.data());
+    } catch (const std::exception& error) {
+        write_output(std::cerr, "pluteus: ", error.what(), '\n');
+        return kFailure;
+    }
+}
+#else
+int main(int argc, char** argv) {
+    return run_cli(argc, argv);
+}
+#endif
