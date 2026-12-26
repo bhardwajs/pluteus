@@ -50,6 +50,12 @@ public:
     void checkpoint_wal_if_needed() noexcept;
     std::optional<CatalogItem> find_by_id(std::uint64_t id) const;
     std::uint64_t count() const;
+    enum class ItemOrder { Title, Id };
+    // Title order is ASCII case-insensitive, then ID. For a stable file-backed view,
+    // use read_snapshot() instead.
+    std::optional<CatalogItem> item_at(std::uint64_t index, ItemOrder order = ItemOrder::Title);
+    std::optional<CatalogItemSummary> summary_at(std::uint64_t index,
+                                                 ItemOrder order = ItemOrder::Title);
     // Ordered by title (ASCII case-insensitive), then ID.
     std::vector<CatalogItem> list() const;
     std::vector<CatalogItemSummary> list_summaries() const;

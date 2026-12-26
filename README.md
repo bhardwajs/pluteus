@@ -29,10 +29,10 @@ building it.
 
 A catalog is a library folder containing `catalog.db`, an SQLite database in
 WAL mode. The schema version is stored in `PRAGMA user_version` and is
-upgraded with migrations on open. Core rejects catalogs written by a newer
-version of Pluteus. Core accepts only the shipped `items` table, its title
-index, and SQLite's `sqlite_sequence` table. The C ABI and front ends still
-use in-memory catalogs.
+upgraded with migrations on open. A catalog from a newer version is refused
+with `PLUTEUS_UNSUPPORTED_VERSION`. Core accepts only the shipped `items`
+table, its title index, and SQLite's `sqlite_sequence` table. The front ends
+still use in-memory catalogs.
 
 ## Linux development checks
 
@@ -51,12 +51,24 @@ buck2 build '//capi:pluteus_c[static]' '//capi:pluteus_c[shared]'
 ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_core //capi:pluteus_c //cli:pluteus)" compile_commands.json
 ```
 
-The ABI uses opaque handles and status codes. Destroy handles with
-`pluteus_repo_destroy`. The repository assigns item IDs; `pluteus_repo_add` can
-return the assigned ID through `out_id`. On success, `pluteus_repo_item_at` returns non-null
-strings, using empty strings for omitted `external_id` and `notes`. Do not free
-these borrowed strings; they expire on the next successful insertion or handle
-destruction.
+The ABI uses opaque handles and status codes. Open a library with
+`pluteus_repo_open`, or create an in-memory catalog with `pluteus_repo_create`.
+Destroy handles with `pluteus_repo_destroy`. The catalog assigns item IDs.
+Views return non-null strings, using empty strings for omitted `external_id`
+and `notes`. Do not free these borrowed strings. They expire on the next
+successful change through the handle (add, update or remove) or on handle
+destruction. The first read starts a snapshot shared by count, lookup and
+enumeration. The next read after a successful change through that handle or
+after reopening starts a fresh snapshot that can see changes from other
+handles. File-backed reads fetch items on demand, but an open read snapshot
+can delay WAL checkpoints. Writes release their own read snapshot before
+attempting a passive checkpoint; other readers can still delay recycling.
+Close idle handles to avoid holding the WAL open. File-backed enumeration
+orders rows by ASCII case-insensitive title, then ID. In-memory enumeration
+fetches rows on demand in insertion (ID) order, even after a title update.
+Use `pluteus_repo_summary_at` for list displays that do not need external IDs
+or notes. It shares the same ordering, snapshot, and borrowed string lifetime
+as full-item enumeration.
 The CLI and Qt targets depend on `//capi:pluteus_c` with `link_style = "static"`
 so Buck2 links the C ABI and core archives into each executable. For native
 consumers outside Buck2, use the self-contained ABI v2 shared library
