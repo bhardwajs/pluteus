@@ -6,7 +6,7 @@ A personal media catalog and metadata tracker for books, CDs, and DVDs.
 
 | Layer | Package | Boundary |
 | --- | --- | --- |
-| Core | [`core/`](core/) | C++23 catalog and isolated C++ tests. No UI, JNI, or C ABI dependencies. |
+| Core | [`core/`](core/) | C++23 catalog storage (SQLite) and isolated C++ tests. No UI, JNI, or C ABI dependencies. |
 | C ABI | [`capi/`](capi/) | Static and shared library. Only this library wraps core; clients use [`pluteus/c_api.h`](capi/include/pluteus/c_api.h). |
 | Bindings | [`bindings/jni/`](bindings/jni/) | Android arm64 bridge. Links the C ABI statically into `libpluteus_jni.so`. |
 | Front ends | [`cli/`](cli/), [`ui/`](ui/) | CLI, Qt and WinUI use the C ABI; Compose calls the JNI bridge. |
@@ -23,7 +23,16 @@ host's front ends.
 [`third_party/`](third_party/) declares the system Qt 6 dependency and the
 SQLite amalgamation ([`third_party/sqlite/`](third_party/sqlite/)). Buck2
 downloads SQLite from sqlite.org on first use and checks its SHA-256 before
-building it. The catalog is stored in memory.
+building it.
+
+## Catalog library
+
+A catalog is a library folder containing `catalog.db`, an SQLite database in
+WAL mode. The schema version is stored in `PRAGMA user_version` and is
+upgraded with migrations on open. Core rejects catalogs written by a newer
+version of Pluteus. Core accepts only the shipped `items` table, its title
+index, and SQLite's `sqlite_sequence` table. The C ABI and front ends still
+use in-memory catalogs.
 
 ## Linux development checks
 

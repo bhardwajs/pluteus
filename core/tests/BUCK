@@ -1,5 +1,8 @@
 cxx_test(
     name = "repository_test",
     srcs = ["repository_test.cpp"],
-    deps = ["//core:pluteus_core"],
+    deps = [
+        "//core:pluteus_core",
+        "//third_party/sqlite:sqlite",
+    ],
 )

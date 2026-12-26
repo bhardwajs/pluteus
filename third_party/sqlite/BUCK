@@ -39,5 +39,8 @@ cxx_library(
         "prelude//os/constraints:linux": ["-lpthread", "-lm"],
         "DEFAULT": [],
     }),
-    visibility = ["//core:"],
+    visibility = [
+        "//core:",
+        "//core/tests:",
+    ],
 )
