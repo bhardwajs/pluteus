@@ -9,4 +9,5 @@ cxx_test(
     name = "output_test",
     srcs = ["tests/output_test.cpp"],
     args = ["$(exe :pluteus)"],
+    deps = ["//third_party/sqlite:sqlite"],
 )
