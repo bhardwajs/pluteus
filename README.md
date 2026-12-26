@@ -37,16 +37,17 @@ still use in-memory catalogs.
 ## Linux development checks
 
 Install Buck2 with its bundled prelude, Clang with C++23 support, LLD,
-Python 3, `unzip`, and standard build tools. Keep platform-specific settings in an
+Python 3, `unzip`, and standard build tools. Buck2 uses Python 3 for build
+tooling; the CLI test itself is C++. Keep platform-specific settings in an
 untracked `.buckconfig.local`. System toolchains and SDKs are local prerequisites;
 use a clean build after replacing them in place.
 
-GitHub Actions builds the Qt application and runs the core and C ABI tests on
+GitHub Actions builds the Qt application and runs the core, C ABI, and CLI tests on
 pull requests and `v*` tags using Ubuntu 26.04.
 
 ```sh
 buck2 run //cli:pluteus
-buck2 test //core/tests:repository_test //capi/...
+buck2 test //core/tests:repository_test //capi/... //cli:output_test
 buck2 build '//capi:pluteus_c[static]' '//capi:pluteus_c[shared]'
 ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_core //capi:pluteus_c //cli:pluteus)" compile_commands.json
 ```
@@ -128,8 +129,10 @@ To build the project directly with `dotnet build`, build `//ui/winui:capi_stage`
 with the same platform and pass the staged DLL's absolute path as the
 `PluteusNativeDll` property.
 
-The [WinUI workflow](.github/workflows/winui.yml) runs this x64 build on GitHub's
-Windows runner for pull requests and `v*` tags. It uploads the unsigned MSIX
+The [WinUI workflow](.github/workflows/winui.yml) runs this x64 build and tests CLI
+console and redirected output on GitHub's Windows runner for pull requests and `v*` tags.
+The CLI writes Unicode to the Windows console without changing its shared code
+page, and redirected output is UTF-8. The workflow uploads the unsigned MSIX
 as a workflow artifact; it does not sign, publish, or install the package.
 
 ## Android (arm64-v8a, API 24+)

@@ -54,7 +54,7 @@ jobs:
           Invoke-WebRequest -Uri $url -OutFile $archive
           python -c "from compression import zstd; import shutil, sys; shutil.copyfileobj(zstd.open(sys.argv[1]), open(sys.argv[2], 'wb'))" $archive (Join-Path $bin buck2.exe)
 
-      - name: Build unsigned WinUI package
+      - name: Test Windows CLI and build unsigned WinUI package
         shell: cmd
         run: |
           set "VS_PATH="
@@ -69,6 +69,8 @@ jobs:
           clang-cl.exe --version || exit /b 1
           rem Verify the SQLite download and native build before core links it.
           "%RUNNER_TEMP%\buck2\buck2.exe" build //third_party/sqlite:sqlite ^
+            --target-platforms platforms//:windows_x86_64 || exit /b 1
+          "%RUNNER_TEMP%\buck2\buck2.exe" test //cli:output_test ^
             --target-platforms platforms//:windows_x86_64 || exit /b 1
           "%RUNNER_TEMP%\buck2\buck2.exe" build //ui/winui:pluteus ^
             --target-platforms platforms//:windows_x86_64 ^
