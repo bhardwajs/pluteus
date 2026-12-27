@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <random>
@@ -15,6 +16,10 @@
 #include <system_error>
 #include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #define CHECK(condition)                                                        \
     do {                                                                        \
@@ -28,9 +33,15 @@
 namespace fs = std::filesystem;
 using pluteus::CatalogRepository;
 using pluteus::ErrorCode;
+using pluteus::ImageRole;
 using pluteus::MediaType;
 
 namespace {
+
+constexpr std::string_view kPng = "\x89PNG\r\n\x1A\ncover";
+constexpr std::string_view kPngSha = "401326cb307d7998aeec563482b28743a05152934359f5ceb397ff42cb9122b6";
+constexpr std::string_view kJpg = "\xFF\xD8\xFFphoto";
+constexpr std::string_view kJpgSha = "923baf0055bf842000531f4ea36e4b392605926b92b79c2fd1d9967f5b6283fc";
 
 struct TempDir {
     TempDir() : TempDir(fs::temp_directory_path(), [random = std::random_device{}]() mutable {
@@ -75,6 +86,10 @@ int test_temp_dir_collision() {
     }
     CHECK(fs::is_directory(occupied) && fs::is_regular_file(file) && !fs::exists(fresh));
     return EXIT_SUCCESS;
+}
+
+void write_file(const fs::path& path, std::string_view bytes) {
+    std::ofstream(path, std::ios::binary).write(bytes.data(), std::ssize(bytes));
 }
 
 ErrorCode error_of(auto&& operation) {
@@ -123,6 +138,27 @@ std::string journal_mode(const fs::path& path) {
     return mode;
 }
 
+std::int64_t schema_version(const fs::path& path) {
+    const auto path_utf8 = path.u8string();
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(reinterpret_cast<const char*>(path_utf8.c_str()), &db,
+                        SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) {
+            sqlite3_close(db);
+        }
+        return -1;
+    }
+    sqlite3_stmt* stmt = nullptr;
+    std::int64_t version = -1;
+    if (sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &stmt, nullptr) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        version = sqlite3_column_int64(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return version;
+}
+
 int test_items() {
     auto repo = CatalogRepository::in_memory();
     CHECK(repo.count() == 0 && repo.list().empty());
@@ -150,6 +186,8 @@ int test_items() {
     CHECK(repo.remove(apple) && !repo.remove(apple) && repo.count() == 1);
     const auto after_delete = repo.add({0, MediaType::Book, "New", "Author", 2025, "", ""});
     CHECK(after_delete > apple);
+    CHECK(error_of([&] { repo.add_image(zebra, ImageRole::Cover, "x.png"); }) ==
+          ErrorCode::InvalidArgument);
     return EXIT_SUCCESS;
 }
 
@@ -191,7 +229,7 @@ int test_persistence_and_versions() {
 
     const auto other = dir.path / "other";
     fs::create_directories(other);
-    std::ofstream(other / "catalog.db") << "this is not a database, just some text padding it out";
+    write_file(other / "catalog.db", "this is not a database, just some text padding it out");
     CHECK(error_of([&] { CatalogRepository::open(other); }) == ErrorCode::Corrupt);
 
     const auto negative = dir.path / "negative";
@@ -260,6 +298,51 @@ int test_persistence_and_versions() {
         CHECK(journal_mode(invalid_key_db) == "delete");
         CHECK(fs::remove(invalid_key_db));
     }
+    return EXIT_SUCCESS;
+}
+
+int test_migrate_v1_images() {
+    TempDir dir;
+    const auto older = dir.path / "older";
+    fs::create_directories(older);
+    const auto older_db = older / "catalog.db";
+    CHECK(create_database(
+        older_db,
+        "CREATE TABLE items (\n"
+        "    id INTEGER PRIMARY KEY AUTOINCREMENT,\n"
+        "    type INTEGER NOT NULL CHECK (type BETWEEN 0 AND 2),\n"
+        "    title TEXT NOT NULL,\n"
+        "    creator TEXT NOT NULL,\n"
+        "    release_year INTEGER NOT NULL,\n"
+        "    external_id TEXT NOT NULL DEFAULT '',\n"
+        "    notes TEXT NOT NULL DEFAULT '',\n"
+        "    created_at INTEGER NOT NULL DEFAULT (unixepoch()),\n"
+        "    updated_at INTEGER NOT NULL DEFAULT (unixepoch())\n"
+        ") STRICT;"
+        "CREATE INDEX items_by_title ON items (title COLLATE NOCASE, id);"
+        "PRAGMA application_id = 0x504C5453; PRAGMA user_version = 1;"
+        "INSERT INTO items (id, type, title, creator, release_year)"
+        " VALUES (7, 0, 'Existing', 'Author', 2025);"));
+    const auto malformed = dir.path / "malformed";
+    fs::create_directory(malformed);
+    const auto malformed_db = malformed / "catalog.db";
+    CHECK(fs::copy_file(older_db, malformed_db));
+    CHECK(create_database(malformed_db, "CREATE TABLE images (unexpected INTEGER)"));
+    CHECK(error_of([&] { CatalogRepository::open(malformed); }) == ErrorCode::Corrupt);
+    CHECK(schema_version(malformed_db) == 1 && journal_mode(malformed_db) == "delete");
+    const auto source = dir.path / "cover.png";
+    write_file(source, kPng);
+    std::uint64_t image = 0;
+    {
+        auto migrated = CatalogRepository::open(older);
+        CHECK(schema_version(older_db) == 2 && migrated.count() == 1);
+        const auto existing = migrated.find_by_id(7);
+        CHECK(existing && existing->title == "Existing");
+        CHECK(migrated.add({0, MediaType::CD, "Migrated", "Artist", 2025, "", ""}) == 8);
+        image = migrated.add_image(7, ImageRole::Cover, source);
+    }
+    const auto images = CatalogRepository::open(older).images(7);
+    CHECK(images.size() == 1 && images[0].id == image && fs::is_regular_file(images[0].path));
     return EXIT_SUCCESS;
 }
 
@@ -506,15 +589,185 @@ int test_concurrent_first_open() {
     return EXIT_SUCCESS;
 }
 
+int test_images() {
+    TempDir dir;
+    write_file(dir.path / "cover.png", kPng);
+    write_file(dir.path / "photo.jpeg", kJpg);
+    write_file(dir.path / "notes.txt", "plain text");
+    auto repo = CatalogRepository::open(dir.path / "library");
+    const auto item = repo.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+    const auto other = repo.add({0, MediaType::CD, "Album", "Artist", 2021, "", ""});
+
+    CHECK(error_of([&] { repo.add_image(9999, ImageRole::Cover, dir.path / "cover.png"); }) ==
+          ErrorCode::NotFound);
+    CHECK(error_of([&] { repo.add_image(item, ImageRole::Photo, dir.path / "missing.png"); }) ==
+          ErrorCode::Io);
+    CHECK(error_of([&] { repo.add_image(item, ImageRole::Photo, dir.path / "notes.txt"); }) ==
+          ErrorCode::UnsupportedFormat);
+    CHECK(!fs::exists(repo.library_dir() / "media"));
+
+    const auto photo = repo.add_image(item, ImageRole::Photo, dir.path / "photo.jpeg");
+    const auto cover = repo.add_image(item, ImageRole::Cover, dir.path / "cover.png");
+    auto images = repo.images(item);
+    CHECK(images.size() == 2);
+    CHECK(images[0].id == cover && images[0].role == ImageRole::Cover);
+    CHECK(images[0].sha256 == kPngSha && images[0].extension == "png");
+    CHECK(images[0].path == repo.library_dir() / "media" / kPngSha.substr(0, 2) /
+                                (std::string(kPngSha) + ".png"));
+    CHECK(images[1].id == photo && images[1].sha256 == kJpgSha && images[1].extension == "jpg");
+    CHECK(fs::is_regular_file(images[0].path) && fs::file_size(images[0].path) == kPng.size());
+
+    // Re-adding content the item has reuses its record; a cover request promotes it and
+    // demotes the previous cover to the end of the photos.
+    CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "photo.jpeg") == photo);
+    CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "cover.png") == cover);
+    CHECK(repo.images(item)[0].id == cover);
+    CHECK(repo.add_image(item, ImageRole::Cover, dir.path / "photo.jpeg") == photo);
+    images = repo.images(item);
+    CHECK(images.size() == 2 && images[0].id == photo && images[0].role == ImageRole::Cover &&
+          images[1].id == cover && images[1].role == ImageRole::Photo);
+
+    // Identical content shares one file, and the original source no longer matters.
+    const auto shared = repo.add_image(other, ImageRole::Cover, dir.path / "cover.png");
+    fs::remove(dir.path / "cover.png");
+    CHECK(repo.images(other)[0].path == repo.images(item)[1].path);
+    fs::remove_all(repo.library_dir() / "media");
+    write_file(dir.path / "restored.png", kPng);
+    CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "restored.png") == cover);
+    CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "photo.jpeg") == photo);
+    CHECK(fs::is_regular_file(images[0].path) && fs::is_regular_file(images[1].path));
+
+    // Removing a row keeps the file; removing an item cascades to its rows.
+    CHECK(repo.remove_image(shared) && !repo.remove_image(shared));
+    CHECK(fs::exists(images[1].path));
+    const auto after_delete = repo.add_image(other, ImageRole::Cover, dir.path / "photo.jpeg");
+    CHECK(after_delete > shared);
+    CHECK(repo.remove(other) && repo.images(other).empty());
+    CHECK(fs::is_regular_file(images[0].path));
+
+    const auto replacement_source = dir.path / "replacement.gif";
+    write_file(replacement_source, "GIF89a");
+    const auto replacement = repo.add_image(item, ImageRole::Cover, replacement_source);
+    images = repo.images(item);
+    CHECK(images.size() == 3);
+    CHECK(images[0].id == replacement && images[0].role == ImageRole::Cover);
+    CHECK(images[1].id == cover && images[1].role == ImageRole::Photo);
+    CHECK(images[2].id == photo && images[2].role == ImageRole::Photo);
+    return EXIT_SUCCESS;
+}
+
+int test_large_image() {
+    TempDir dir;
+    std::string bytes = "\x89PNG\r\n\x1A\n";
+    for (int i = 0; i < 140000; ++i) {
+        bytes.push_back(static_cast<char>(i % 251));
+    }
+    const auto source = dir.path / "large.png";
+    write_file(source, bytes);
+    auto repo = CatalogRepository::open(dir.path / "library");
+    const auto item = repo.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+    const auto id = repo.add_image(item, ImageRole::Cover, source);
+    const auto images = repo.images(item);
+    CHECK(images.size() == 1 && images[0].id == id);
+    CHECK(images[0].sha256 == "b0df15073330ee512a91420ab25f78ab7726434b465ae68437757f4006136505");
+    std::ifstream copy(images[0].path, std::ios::binary);
+    CHECK(copy);
+    const std::string stored((std::istreambuf_iterator<char>(copy)), {});
+    CHECK(stored == bytes);
+    return EXIT_SUCCESS;
+}
+
+#ifndef _WIN32
+int test_special_image_paths() {
+    TempDir dir;
+    const auto source = dir.path / "cover.png";
+    const auto fifo = dir.path / "pipe";
+    write_file(source, kPng);
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+    auto repo = CatalogRepository::open(dir.path / "library");
+    const auto item = repo.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+    CHECK(error_of([&] { repo.add_image(item, ImageRole::Cover, fifo); }) == ErrorCode::Io);
+    CHECK(!fs::exists(repo.library_dir() / "media"));
+
+    const auto source_link = dir.path / "source-link";
+    fs::create_symlink(source, source_link);
+    const auto id = repo.add_image(item, ImageRole::Cover, source_link);
+    const auto path = repo.images(item).at(0).path;
+    CHECK(fs::remove(path));
+    CHECK(::mkfifo(path.c_str(), 0600) == 0);
+    CHECK(repo.add_image(item, ImageRole::Cover, source) == id);
+    CHECK(fs::is_regular_file(fs::symlink_status(path)));
+
+    CHECK(fs::remove(path));
+    fs::create_symlink(source, path);
+    CHECK(repo.add_image(item, ImageRole::Cover, source) == id);
+    CHECK(fs::is_regular_file(fs::symlink_status(path)));
+    CHECK(fs::remove(source));
+    CHECK(fs::is_regular_file(path));
+    return EXIT_SUCCESS;
+}
+#endif
+
+int test_remove_image_with_active_cursor() {
+    TempDir dir;
+    const auto source = dir.path / "cover.png";
+    write_file(source, kPng);
+    auto reader = CatalogRepository::open(dir.path / "library");
+    auto writer = CatalogRepository::open(reader.library_dir());
+    const auto item = writer.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+
+    for (const bool summary : {false, true}) {
+        if (summary) {
+            CHECK(reader.summary_at(0).has_value());
+        } else {
+            CHECK(reader.item_at(0).has_value());
+        }
+        const auto image = writer.add_image(item, ImageRole::Cover, source);
+        CHECK(reader.remove_image(image));
+        CHECK(writer.images(item).empty());
+    }
+    return EXIT_SUCCESS;
+}
+
+int test_invalid_image_path_metadata() {
+    TempDir dir;
+    write_file(dir.path / "cover.png", kPng);
+    const auto library = dir.path / "library";
+    {
+        auto repo = CatalogRepository::open(library);
+        const auto item = repo.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+        repo.add_image(item, ImageRole::Cover, dir.path / "cover.png");
+    }
+
+    const auto db_path = (library / "catalog.db").u8string();
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(reinterpret_cast<const char*>(db_path.c_str()), &db) == SQLITE_OK);
+    const int update = sqlite3_exec(
+        db, "PRAGMA ignore_check_constraints = ON; UPDATE images SET sha256 = '../..'",
+        nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    CHECK(update == SQLITE_OK);
+
+    auto repo = CatalogRepository::open(library);
+    CHECK(error_of([&] { repo.images(1); }) == ErrorCode::Corrupt);
+    return EXIT_SUCCESS;
+}
+
 } // namespace
 
 int main() {
     for (const auto test : {test_open_out_of_memory, test_temp_dir_collision, test_items,
                             test_title_rejects_nul, test_persistence_and_versions,
-                            test_items_schema_objects, test_read_snapshots,
+                            test_migrate_v1_images, test_items_schema_objects, test_read_snapshots,
                             test_deferred_wal_checkpoint, test_wal_required,
                             test_version_committed_during_open,
-                            test_symlink_parent_resolution, test_concurrent_first_open}) {
+                            test_symlink_parent_resolution, test_concurrent_first_open,
+                            test_images,
+#ifndef _WIN32
+                            test_special_image_paths,
+#endif
+                            test_large_image, test_remove_image_with_active_cursor,
+                            test_invalid_image_path_metadata}) {
         if (test() != EXIT_SUCCESS) {
             return EXIT_FAILURE;
         }
