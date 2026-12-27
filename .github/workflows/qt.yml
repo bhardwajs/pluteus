@@ -32,7 +32,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            clang lld python3 pkg-config qt6-base-dev qt6-base-dev-tools unzip zstd
+            clang libclang-rt-dev lld llvm python3 pkg-config \
+            qt6-base-dev qt6-base-dev-tools unzip zstd
 
       - name: Cache Buck2
         id: buck2-cache
@@ -70,6 +71,16 @@ jobs:
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           buck2 test //core:media_test //core/tests:repository_test //capi/... //cli:output_test
+
+      - name: Run ASan, LeakSanitizer, and UBSan tests
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          llvm-symbolizer --version
+          # The CLI tests use exit status 1 for expected application errors.
+          buck2 test -c pluteus.sanitizers=true \
+            //core:media_test //core/tests:repository_test //capi/... //cli:output_test \
+            -- --env ASAN_OPTIONS=detect_leaks=1:exitcode=86 \
+            --env LSAN_OPTIONS=exitcode=86 --env UBSAN_OPTIONS=exitcode=86
 
       - name: Stop Buck2 daemon
         if: always()

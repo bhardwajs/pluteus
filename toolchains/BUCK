@@ -10,6 +10,14 @@ WINDOWS = "prelude//os/constraints:windows"
 NDK_BIN = read_config("pluteus", "android_ndk_bin", "")
 NDK_PREFIX = (NDK_BIN + "/") if NDK_BIN else ""
 NDK_TARGET = "aarch64-linux-android24"
+SANITIZERS = read_config("pluteus", "sanitizers", "false") == "true"
+SANITIZER_COMPILE_FLAGS = [
+    "-fsanitize=address,undefined",
+    "-fno-sanitize-recover=undefined",
+    "-g",
+    "-fno-omit-frame-pointer",
+] if SANITIZERS else []
+SANITIZER_LINK_FLAGS = ["-fsanitize=address,undefined"] if SANITIZERS else []
 
 system_cxx_toolchain(
     name = "cxx",
@@ -43,13 +51,23 @@ system_cxx_toolchain(
         WINDOWS: "windows",
         "DEFAULT": "clang",
     }),
+    c_flags = select({
+        LINUX: SANITIZER_COMPILE_FLAGS,
+        "DEFAULT": [],
+    }),
     cxx_flags = select({
+        LINUX: [
+            "-std=c++23",
+            "-Wall",
+            "-Wextra",
+        ] + SANITIZER_COMPILE_FLAGS,
         WINDOWS: ["/clang:-std=c++23", "/clang:-Wall", "/clang:-Wextra", "/EHsc"],
         "DEFAULT": ["-std=c++23", "-Wall", "-Wextra"],
     }),
     link_flags = select({
         # Align ELF segments for 16 KB-page devices regardless of NDK default.
         ANDROID: ["-static-libstdc++", "-Wl,-z,max-page-size=16384"],
+        LINUX: SANITIZER_LINK_FLAGS,
         "DEFAULT": [],
     }),
     visibility = ["PUBLIC"],

@@ -299,7 +299,8 @@ void check_full_device(const std::filesystem::path& executable,
     close(full);
     if (result.exit_code != 1 ||
         result.error.find("could not write to stdout") == std::string::npos) {
-        throw std::runtime_error("CLI did not report the /dev/full write failure");
+        throw std::runtime_error("unexpected CLI result for /dev/full (exit " +
+                                 std::to_string(result.exit_code) + "):\n" + result.error);
     }
 }
 #endif
@@ -315,7 +316,8 @@ void check_broken_pipe(const std::filesystem::path& executable,
     close(pipe_fds[1]);
     if (result.exit_code != 1 ||
         result.error.find("could not write to stdout") == std::string::npos) {
-        throw std::runtime_error("CLI did not report the broken-pipe write failure");
+        throw std::runtime_error("unexpected CLI result for a broken pipe (exit " +
+                                 std::to_string(result.exit_code) + "):\n" + result.error);
     }
 }
 
@@ -585,7 +587,15 @@ void insert_large_notes(const std::filesystem::path& library) {
 void test_large_notes(const Executable& executable, const std::string& library_arg,
                       const std::filesystem::path& library) {
     insert_large_notes(library);
-    const auto result = run_captured(executable, {"--library", library_arg, "list"}, true);
+#if defined(__has_feature)
+    constexpr bool address_sanitizer_enabled = __has_feature(address_sanitizer);
+#elif defined(__SANITIZE_ADDRESS__)
+    constexpr bool address_sanitizer_enabled = true;
+#else
+    constexpr bool address_sanitizer_enabled = false;
+#endif
+    const auto result = run_captured(executable, {"--library", library_arg, "list"},
+                                     !address_sanitizer_enabled);
     std::ostringstream expected;
     for (int index = 1; index <= 768; ++index) {
         expected << index + 1 << "\tBook\tTitle " << std::setw(4) << std::setfill('0') << index
@@ -594,7 +604,7 @@ void test_large_notes(const Executable& executable, const std::string& library_a
     expected << "1\tCD\tUnicode \xCE\xA9 \xF0\x9F\x92\xBF \xE2\x80\x94 Artist (0)\n";
     if (result.exit_code != 0 || normalize_newlines(result.output) != expected.str() ||
         !result.error.empty()) {
-        throw std::runtime_error("listing did not return ordered summaries under the memory cap");
+        throw std::runtime_error("listing did not return ordered summaries");
     }
 }
 #endif
