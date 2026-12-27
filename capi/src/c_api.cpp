@@ -45,6 +45,7 @@ pluteus_status_t status_of(pluteus::ErrorCode code) {
         return PLUTEUS_CORRUPT;
     case pluteus::ErrorCode::UnsupportedVersion:
         return PLUTEUS_UNSUPPORTED_VERSION;
+    case pluteus::ErrorCode::UnsupportedFormat:
     case pluteus::ErrorCode::Internal:
         break;
     }

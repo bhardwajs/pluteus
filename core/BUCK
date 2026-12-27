@@ -1,12 +1,16 @@
 cxx_library(
     name = "pluteus_core",
     srcs = [
+        "src/media.cpp",
         "src/repository.cpp",
         "src/schema.cpp",
+        "src/sha256.cpp",
         "src/sqlite.cpp",
     ],
     headers = [
+        "src/media.hpp",
         "src/schema.hpp",
+        "src/sha256.hpp",
         "src/sqlite.hpp",
     ],
     header_namespace = "",
@@ -28,4 +32,15 @@ cxx_library(
     }),
     deps = ["//third_party/sqlite:sqlite"],
     visibility = ["//capi:", "//core/tests:"],
+)
+
+cxx_test(
+    name = "media_test",
+    srcs = ["media_test.cpp"],
+    headers = {
+        "media.hpp": "src/media.hpp",
+        "sha256.hpp": "src/sha256.hpp",
+    },
+    header_namespace = "",
+    deps = [":pluteus_core"],
 )
