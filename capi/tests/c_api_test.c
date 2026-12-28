@@ -30,7 +30,49 @@
 enum {
     kLibraryPathCapacity = 2048,
     kCatalogPathCapacity = kLibraryPathCapacity + sizeof "/catalog.db-wal" - 1,
+    kMediaPathCapacity = kLibraryPathCapacity + sizeof "/media/00/.png" - 1 + 64,
 };
+
+static const char kPng[] = "\x89PNG\r\n\x1A\ncover";
+
+static int remove_utf8(const char* path) {
+#ifdef _WIN32
+    wchar_t wide[kMediaPathCapacity];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
+                             (int)(sizeof wide / sizeof wide[0]))) {
+        return -1;
+    }
+    return _wremove(wide);
+#else
+    return remove(path);
+#endif
+}
+
+static int mkdir_utf8(const char* path) {
+#ifdef _WIN32
+    wchar_t wide[kMediaPathCapacity];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
+                             (int)(sizeof wide / sizeof wide[0]))) {
+        return -1;
+    }
+    return _wmkdir(wide);
+#else
+    return mkdir(path, 0700);
+#endif
+}
+
+static int rmdir_utf8(const char* path) {
+#ifdef _WIN32
+    wchar_t wide[kMediaPathCapacity];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
+                             (int)(sizeof wide / sizeof wide[0]))) {
+        return -1;
+    }
+    return _wrmdir(wide);
+#else
+    return rmdir(path);
+#endif
+}
 
 static int test_in_memory(void) {
     pluteus_repo_t* repo = NULL;
@@ -101,6 +143,12 @@ static int test_in_memory(void) {
           == PLUTEUS_NOT_FOUND);
     CHECK(pluteus_repo_get(repo, 12345, &item) == PLUTEUS_NOT_FOUND && item.id == book);
     CHECK(pluteus_repo_remove(NULL, id) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_add_file(repo, book, PLUTEUS_IMAGE_COVER, "cover.png", NULL)
+          == PLUTEUS_INVALID_ARGUMENT);
+    pluteus_image_view_t image = {0};
+    image.id = 42;
+    CHECK(pluteus_image_count(repo, book, &count) == PLUTEUS_OK && count == 0);
+    CHECK(pluteus_image_at(repo, book, 0, &image) == PLUTEUS_OUT_OF_RANGE && image.id == 42);
     CHECK(pluteus_repo_remove(repo, id) == PLUTEUS_OK);
     CHECK(pluteus_repo_remove(repo, id) == PLUTEUS_NOT_FOUND);
     CHECK(pluteus_repo_count(repo, &count) == PLUTEUS_OK && count == 1);
@@ -109,11 +157,16 @@ static int test_in_memory(void) {
     return EXIT_SUCCESS;
 }
 
-static int test_library(const char* library) {
+static int test_library(const char* library, const char* source) {
     pluteus_repo_t* repo = NULL;
+    pluteus_repo_t* other = NULL;
     uint64_t id = 0;
+    uint64_t image = 0;
     uint64_t count = 0;
     pluteus_item_view_t item = {0};
+    pluteus_image_view_t view = {0};
+    char media_path[kMediaPathCapacity * 4];
+    char catalog_path[kCatalogPathCapacity];
 
     CHECK(pluteus_repo_open(NULL, &repo) == PLUTEUS_INVALID_ARGUMENT);
     CHECK(pluteus_repo_open("", &repo) == PLUTEUS_INVALID_ARGUMENT);
@@ -122,17 +175,139 @@ static int test_library(const char* library) {
     CHECK(pluteus_repo_add(repo, PLUTEUS_MEDIA_BOOK, "Book \xE2\x98\x83", "Author", 2020, "isbn",
                            NULL, &id)
           == PLUTEUS_OK);
+    CHECK(pluteus_image_add_file(repo, id, 7, source, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_add_file(NULL, id, PLUTEUS_IMAGE_COVER, source, NULL)
+          == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_COVER, NULL, NULL)
+          == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_COVER, "", NULL)
+          == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_count(NULL, id, &count) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_count(repo, id, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_at(NULL, id, 0, &view) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_at(repo, id, 0, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_remove(NULL, 1) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_image_add_file(repo, id + 1, PLUTEUS_IMAGE_COVER, source, NULL)
+          == PLUTEUS_NOT_FOUND);
+    CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_COVER, library, NULL)
+          == PLUTEUS_IO_ERROR);
+    CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_COVER, source, &image) == PLUTEUS_OK);
+    CHECK(snprintf(catalog_path, sizeof catalog_path, "%s/catalog.db", library) <
+          (int)sizeof catalog_path);
+    count = image;
+    CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_PHOTO, catalog_path, &count)
+          == PLUTEUS_UNSUPPORTED_FORMAT && count == image);
     pluteus_repo_destroy(repo);
 
-    /* Reopening sees the item. */
+    /* Reopening sees the item and its cover. */
     repo = NULL;
     CHECK(pluteus_repo_open(library, &repo) == PLUTEUS_OK);
     CHECK(pluteus_repo_count(repo, &count) == PLUTEUS_OK && count == 1);
     CHECK(pluteus_repo_get(repo, id, &item) == PLUTEUS_OK &&
           strcmp(item.title, "Book \xE2\x98\x83") == 0 &&
           strcmp(item.external_id, "isbn") == 0 && strcmp(item.notes, "") == 0);
+    CHECK(strcmp(item.title, "Book \xE2\x98\x83") == 0);
+    CHECK(pluteus_image_count(repo, id, &count) == PLUTEUS_OK && count == 1);
+    CHECK(pluteus_image_at(repo, id, 1, &view) == PLUTEUS_OUT_OF_RANGE);
+    CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK);
+    CHECK(view.id == image && view.item_id == id && view.role == PLUTEUS_IMAGE_COVER &&
+          view.file_state == PLUTEUS_IMAGE_FILE_PRESENT && view.bytes == sizeof kPng - 1);
+    CHECK(strcmp(view.sha256,
+                 "401326cb307d7998aeec563482b28743a05152934359f5ceb397ff42cb9122b6") == 0);
+    CHECK(strlen(view.path) < sizeof media_path);
+    strcpy(media_path, view.path);
+
+    /* A deleted library copy is reported missing, then restored by importing it again. */
+    CHECK(remove_utf8(media_path) == 0);
+    CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK &&
+          view.file_state == PLUTEUS_IMAGE_FILE_MISSING);
+    CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_PHOTO, source, &count) == PLUTEUS_OK &&
+          count == image);
+    CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK &&
+          view.file_state == PLUTEUS_IMAGE_FILE_PRESENT);
+
+    /* Anything other than a regular file keeps the metadata but is unavailable. */
+    CHECK(remove_utf8(media_path) == 0 && mkdir_utf8(media_path) == 0);
+    CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK && view.id == image &&
+          view.role == PLUTEUS_IMAGE_COVER &&
+          view.file_state == PLUTEUS_IMAGE_FILE_UNAVAILABLE &&
+          strcmp(view.path, media_path) == 0);
+    CHECK(rmdir_utf8(media_path) == 0);
+#ifndef _WIN32
+    CHECK(symlink(source, media_path) == 0);
+    CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK &&
+          view.file_state == PLUTEUS_IMAGE_FILE_UNAVAILABLE);
+    CHECK(remove(media_path) == 0);
+    {
+        /* A symlinked shard is rejected even though the file behind it is intact. */
+        char shard[kMediaPathCapacity * 4];
+        char moved[kMediaPathCapacity * 4 + sizeof ".real"];
+        strcpy(shard, media_path);
+        *strrchr(shard, '/') = '\0';
+        snprintf(moved, sizeof moved, "%s.real", shard);
+        CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_COVER, source, NULL) == PLUTEUS_OK);
+        CHECK(rename(shard, moved) == 0 && symlink(moved, shard) == 0);
+        CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK &&
+              view.file_state == PLUTEUS_IMAGE_FILE_UNAVAILABLE);
+        CHECK(remove(shard) == 0 && rename(moved, shard) == 0);
+    }
+#endif
+    CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_COVER, source, NULL) == PLUTEUS_OK);
+    CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK &&
+          view.file_state == PLUTEUS_IMAGE_FILE_PRESENT);
+    CHECK(pluteus_image_count(repo, id, &count) == PLUTEUS_OK && count == 1);
+
+    CHECK(pluteus_repo_open(library, &other) == PLUTEUS_OK);
+    CHECK(pluteus_repo_get(other, id, &item) == PLUTEUS_OK);
+    CHECK(pluteus_image_remove(repo, image) == PLUTEUS_OK);
+    CHECK(pluteus_image_remove(repo, image) == PLUTEUS_NOT_FOUND);
+    CHECK(pluteus_image_count(repo, id, &count) == PLUTEUS_OK && count == 0);
     CHECK(pluteus_repo_remove(repo, id) == PLUTEUS_OK);
+    CHECK(pluteus_image_count(other, id, &count) == PLUTEUS_OK && count == 1);
+    CHECK(pluteus_image_at(other, id, 0, &view) == PLUTEUS_OK && view.id == image);
+    pluteus_repo_destroy(other);
     pluteus_repo_destroy(repo);
+    return EXIT_SUCCESS;
+}
+
+static int test_image_snapshot_refresh(const char* library, const char* source) {
+    pluteus_repo_t* reader = NULL;
+    pluteus_repo_t* writer = NULL;
+    uint64_t id = 0;
+    uint64_t other = 0;
+    uint64_t cover = 0;
+    uint64_t photo = 0;
+    uint64_t imported = 0;
+    uint64_t count = 0;
+    pluteus_image_view_t view = {0};
+    pluteus_item_view_t item = {0};
+
+    CHECK(pluteus_repo_open(library, &writer) == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(writer, PLUTEUS_MEDIA_BOOK, "Before", "Author", 2020, NULL, NULL,
+                           &id) == PLUTEUS_OK);
+    CHECK(pluteus_repo_add(writer, PLUTEUS_MEDIA_BOOK, "Other", "Author", 2020, NULL, NULL,
+                           &other) == PLUTEUS_OK);
+    CHECK(pluteus_image_add_file(writer, id, PLUTEUS_IMAGE_COVER, source, &cover) == PLUTEUS_OK);
+    CHECK(pluteus_image_add_file(writer, other, PLUTEUS_IMAGE_PHOTO, source, &photo) == PLUTEUS_OK);
+
+    CHECK(pluteus_repo_open(library, &reader) == PLUTEUS_OK);
+    CHECK(pluteus_image_at(reader, id, 0, &view) == PLUTEUS_OK && view.id == cover);
+    CHECK(pluteus_image_count(reader, other, &count) == PLUTEUS_OK && count == 1);
+    CHECK(pluteus_repo_update(writer, id, PLUTEUS_MEDIA_BOOK, "After", "Author", 2020, NULL,
+                              NULL) == PLUTEUS_OK);
+    CHECK(pluteus_image_remove(writer, photo) == PLUTEUS_OK);
+    CHECK(pluteus_repo_get(reader, id, &item) == PLUTEUS_OK && strcmp(item.title, "Before") == 0);
+    CHECK(pluteus_image_count(reader, other, &count) == PLUTEUS_OK && count == 1);
+
+    CHECK(pluteus_image_add_file(reader, id, PLUTEUS_IMAGE_COVER, source, &imported) == PLUTEUS_OK &&
+          imported == cover);
+    CHECK(pluteus_repo_get(reader, id, &item) == PLUTEUS_OK && strcmp(item.title, "After") == 0);
+    CHECK(pluteus_image_count(reader, other, &count) == PLUTEUS_OK && count == 0);
+    pluteus_repo_destroy(reader);
+
+    CHECK(pluteus_repo_remove(writer, id) == PLUTEUS_OK);
+    CHECK(pluteus_repo_remove(writer, other) == PLUTEUS_OK);
+    pluteus_repo_destroy(writer);
     return EXIT_SUCCESS;
 }
 
@@ -205,7 +380,15 @@ static int utf8_from_wide(const wchar_t* wide, char* utf8, size_t capacity) {
 }
 
 static void remove_library(const wchar_t* library) {
-    wchar_t path[kCatalogPathCapacity];
+    wchar_t path[kMediaPathCapacity];
+    swprintf(path, sizeof path / sizeof path[0],
+             L"%ls\\media\\40\\401326cb307d7998aeec563482b28743a05152934359f5ceb397ff42cb9122b6.png",
+             library);
+    _wremove(path);
+    swprintf(path, sizeof path / sizeof path[0], L"%ls\\media\\40", library);
+    _wrmdir(path);
+    swprintf(path, sizeof path / sizeof path[0], L"%ls\\media", library);
+    _wrmdir(path);
     swprintf(path, sizeof path / sizeof path[0], L"%ls\\catalog.db", library);
     _wremove(path);
     swprintf(path, sizeof path / sizeof path[0], L"%ls\\catalog.db-wal", library);
@@ -271,7 +454,15 @@ static int test_wal_recycling(const char* library) {
 
 /* Best-effort removal of the files a library holds after test_library. */
 static void remove_library(const char* library) {
-    char path[kCatalogPathCapacity];
+    char path[kMediaPathCapacity];
+    snprintf(path, sizeof path,
+             "%s/media/40/401326cb307d7998aeec563482b28743a05152934359f5ceb397ff42cb9122b6.png",
+             library);
+    remove(path);
+    snprintf(path, sizeof path, "%s/media/40", library);
+    rmdir(path);
+    snprintf(path, sizeof path, "%s/media", library);
+    rmdir(path);
     snprintf(path, sizeof path, "%s/catalog.db", library);
     remove(path);
     snprintf(path, sizeof path, "%s/catalog.db-wal", library);
@@ -287,7 +478,9 @@ int main(void) {
     wchar_t temp[2048];
     wchar_t root[2048];
     wchar_t library[kLibraryPathCapacity];
+    wchar_t source_path[sizeof root / sizeof root[0] + sizeof "/cover.png" - 1];
     char library_utf8[8192];
+    char source_utf8[4 * (sizeof source_path / sizeof source_path[0])];
     DWORD temp_len = GetTempPathW((DWORD)(sizeof temp / sizeof temp[0]), temp);
     if (temp_len == 0 || temp_len >= sizeof temp / sizeof temp[0]) {
         return EXIT_FAILURE;
@@ -314,16 +507,32 @@ int main(void) {
     }
     const int library_length =
         swprintf(library, sizeof library / sizeof library[0], L"%ls\\library", root);
+    const int source_length =
+        swprintf(source_path, sizeof source_path / sizeof source_path[0], L"%ls\\cover.png", root);
     if (library_length < 0 || (size_t)library_length >= sizeof library / sizeof library[0] ||
+        source_length < 0 || (size_t)source_length >= sizeof source_path / sizeof source_path[0] ||
         test_in_memory() != EXIT_SUCCESS ||
-        !utf8_from_wide(library, library_utf8, sizeof library_utf8)) {
+        !utf8_from_wide(library, library_utf8, sizeof library_utf8) ||
+        !utf8_from_wide(source_path, source_utf8, sizeof source_utf8)) {
         RemoveDirectoryW(root);
         return EXIT_FAILURE;
     }
-    int result = test_library(library_utf8);
+    FILE* file = _wfopen(source_path, L"wb");
+    if (!file || fwrite(kPng, 1, sizeof kPng - 1, file) != sizeof kPng - 1) {
+        if (file) fclose(file);
+        _wremove(source_path);
+        RemoveDirectoryW(root);
+        return EXIT_FAILURE;
+    }
+    fclose(file);
+    int result = test_library(library_utf8, source_utf8);
+    if (result == EXIT_SUCCESS) {
+        result = test_image_snapshot_refresh(library_utf8, source_utf8);
+    }
     if (result == EXIT_SUCCESS) {
         result = test_snapshot(library_utf8);
     }
+    _wremove(source_path);
     remove_library(library);
     RemoveDirectoryW(root);
     return result;
@@ -331,6 +540,7 @@ int main(void) {
     const char* tmp = getenv("TMPDIR");
     char root[1024];
     char library[kLibraryPathCapacity];
+    char source[sizeof root + sizeof "/cover.png" - 1];
     int result = EXIT_FAILURE;
 
     if (test_in_memory() != EXIT_SUCCESS) {
@@ -351,13 +561,30 @@ int main(void) {
         rmdir(root);
         return EXIT_FAILURE;
     }
-    result = test_library(library);
+    const int source_length = snprintf(source, sizeof source, "%s/cover.png", root);
+    if (source_length < 0 || (size_t)source_length >= sizeof source) {
+        rmdir(root);
+        return EXIT_FAILURE;
+    }
+    FILE* file = fopen(source, "wb");
+    if (!file || fwrite(kPng, 1, sizeof kPng - 1, file) != sizeof kPng - 1) {
+        if (file) fclose(file);
+        remove(source);
+        rmdir(root);
+        return EXIT_FAILURE;
+    }
+    fclose(file);
+    result = test_library(library, source);
+    if (result == EXIT_SUCCESS) {
+        result = test_image_snapshot_refresh(library, source);
+    }
     if (result == EXIT_SUCCESS) {
         result = test_snapshot(library);
     }
     if (result == EXIT_SUCCESS) {
         result = test_wal_recycling(library);
     }
+    remove(source);
     remove_library(library);
     rmdir(root);
     return result;

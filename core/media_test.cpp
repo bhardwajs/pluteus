@@ -255,6 +255,28 @@ void test_managed_links() {
     expect_copy(source, bytes);
 }
 
+void test_linked_ancestor_state() {
+    TempDirectory directory;
+    const auto target = directory.path / "target";
+    const auto file = directory.path / "media" / pluteus::media::relative_path(kImageDigest, "png");
+    const auto expect_unavailable = [&](const char* what) {
+        if (pluteus::media::probe_file_state(file) != pluteus::ImageFileState::Unavailable) {
+            throw std::runtime_error(what);
+        }
+    };
+    for (const auto& link : {file.parent_path().parent_path(), file.parent_path()}) {
+        fs::create_directory(target);
+        if (!make_link(target, link, true)) {
+            return;
+        }
+        expect_unavailable("a linked managed directory was not unavailable");
+        fs::remove(target);
+        expect_unavailable("a dangling managed directory link was not unavailable");
+        fs::remove(link);
+        fs::create_directory(link);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -264,6 +286,7 @@ int main() {
         test_formats();
         test_relative_root();
         test_managed_links();
+        test_linked_ancestor_state();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "media test: " << error.what() << '\n';

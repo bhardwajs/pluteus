@@ -24,11 +24,12 @@ public:
         // Ordered by title (ASCII case-insensitive), then ID.
         std::optional<CatalogItem> item_at(std::uint64_t index);
         std::optional<CatalogItemSummary> summary_at(std::uint64_t index);
+        std::vector<ImageRecord> images(std::uint64_t item_id) const;
 
     private:
         friend class CatalogRepository;
         struct Impl;
-        explicit ReadSnapshot(const char* db_path);
+        ReadSnapshot(const char* db_path, const std::filesystem::path& media_root);
         std::unique_ptr<Impl> impl_;
     };
 
@@ -69,9 +70,14 @@ public:
     // restores its file if it is missing or damaged.
     std::uint64_t add_image(std::uint64_t item_id, ImageRole role,
                             const std::filesystem::path& source);
-    // Cover first, then photos in insertion order.
+    // Cover first, then photos in the order they became photos: a new photo, or a cover
+    // demoted by a newer cover, goes last.
     std::vector<ImageRecord> images(std::uint64_t item_id) const;
     bool remove_image(std::uint64_t image_id);
+    // Inspects the library copy without following symlinks or reparse points in the media
+    // root, shard or file. Missing means a component is absent; unavailable means a
+    // component was rejected or the file could not be read.
+    static ImageFileState image_file_state(const ImageRecord& image);
 
     // Absolute; empty for an in-memory repository.
     const std::filesystem::path& library_dir() const noexcept;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pluteus/model.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -29,7 +31,8 @@ std::filesystem::path relative_path(std::string_view sha256, std::string_view ex
 // permissions, are out of scope.
 StoredFile store(const std::filesystem::path& media_root, const std::filesystem::path& source);
 
-// Both helpers expect a path of the form <media root>/<shard>/<filename>.
+// These helpers expect a path of the form <media root>/<shard>/<filename>.
+ImageFileState probe_file_state(const std::filesystem::path& path);
 bool probe_readable(const std::filesystem::path& path);
 
 // Empty when the file cannot be read.

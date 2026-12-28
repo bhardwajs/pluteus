@@ -28,6 +28,8 @@ struct CatalogItem {
 
 enum class ImageRole { Cover, Photo };
 
+enum class ImageFileState { Present, Missing, Unavailable };
+
 struct ImageRecord {
     std::uint64_t id = 0;
     std::uint64_t item_id = 0;

@@ -708,6 +708,24 @@ int test_special_image_paths() {
 }
 #endif
 
+int test_image_file_state_for_ancestors() {
+    using pluteus::ImageFileState;
+    TempDir dir;
+    const auto media = dir.path / "media";
+    const auto shard = media / "40";
+    pluteus::ImageRecord image;
+    image.path = shard / (std::string(kPngSha) + ".png");
+
+    for (const auto& ancestor : {media, shard}) {
+        CHECK(CatalogRepository::image_file_state(image) == ImageFileState::Missing);
+        write_file(ancestor, "not a directory");
+        CHECK(CatalogRepository::image_file_state(image) == ImageFileState::Unavailable);
+        CHECK(fs::remove(ancestor));
+        CHECK(fs::create_directory(ancestor));
+    }
+    return EXIT_SUCCESS;
+}
+
 int test_remove_image_with_active_cursor() {
     TempDir dir;
     const auto source = dir.path / "cover.png";
@@ -762,7 +780,7 @@ int main() {
                             test_deferred_wal_checkpoint, test_wal_required,
                             test_version_committed_during_open,
                             test_symlink_parent_resolution, test_concurrent_first_open,
-                            test_images,
+                            test_images, test_image_file_state_for_ancestors,
 #ifndef _WIN32
                             test_special_image_paths,
 #endif
