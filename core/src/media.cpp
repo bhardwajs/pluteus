@@ -12,6 +12,7 @@
 #include <memory>
 #include <random>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -72,9 +73,18 @@ File as_stream(int fd, bool write) {
 }
 #endif
 
+bool path_not_found() {
+#ifdef _WIN32
+    const auto error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+#else
+    return errno == ENOENT;
+#endif
+}
+
 File open_regular_file(const fs::path& path, bool follow_symlinks,
                        [[maybe_unused]] Native parent = kDefaultDirectory,
-                       [[maybe_unused]] bool reuse = false) {
+                       [[maybe_unused]] bool reuse = false, bool* missing = nullptr) {
 #ifdef _WIN32
     if (follow_symlinks) {
         std::error_code error;
@@ -90,6 +100,9 @@ File open_regular_file(const fs::path& path, bool follow_symlinks,
                                     nullptr, OPEN_EXISTING,
                                     follow_symlinks ? 0 : FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
+        if (missing) {
+            *missing = path_not_found();
+        }
         return {};
     }
     Handle file(handle);
@@ -102,14 +115,22 @@ File open_regular_file(const fs::path& path, bool follow_symlinks,
     return as_stream(std::move(file), false);
 #else
     struct stat status {};
-    if (::fstatat(parent, path.c_str(), &status, follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW) != 0 ||
-        !S_ISREG(status.st_mode)) {
+    if (::fstatat(parent, path.c_str(), &status, follow_symlinks ? 0 : AT_SYMLINK_NOFOLLOW) != 0) {
+        if (missing) {
+            *missing = path_not_found();
+        }
+        return {};
+    }
+    if (!S_ISREG(status.st_mode)) {
         return {};
     }
     // A replacement between the status check and open must not block on a FIFO.
     const int fd = ::openat(parent, path.c_str(), O_RDONLY |
                             O_CLOEXEC | O_NONBLOCK | (follow_symlinks ? 0 : O_NOFOLLOW));
     if (fd < 0) {
+        if (missing) {
+            *missing = path_not_found();
+        }
         return {};
     }
     struct stat opened {};
@@ -153,6 +174,8 @@ public:
                 (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
                 handle_.reset();
             }
+        } else {
+            missing_ = path_not_found();
         }
 #else
         const auto dir = parent ? parent->native() : kDefaultDirectory;
@@ -160,6 +183,7 @@ public:
             io_error("cannot create media directory", path_);
         }
         fd_ = ::openat(dir, name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        missing_ = fd_ < 0 && path_not_found();
 #endif
     }
 
@@ -180,6 +204,8 @@ public:
         return fd_ >= 0;
 #endif
     }
+
+    bool missing() const noexcept { return missing_; }
 
     Native native() const {
 #ifdef _WIN32
@@ -214,6 +240,7 @@ public:
 
 private:
     fs::path path_;
+    bool missing_ = false;
 #ifdef _WIN32
     Handle handle_;
 #else
@@ -341,17 +368,25 @@ std::optional<std::string> hash_stream(std::FILE* file) {
     return hash.hex_digest();
 }
 
-File open_managed_file(const fs::path& path) {
+struct ManagedFile {
+    File stream;
+    bool missing;
+};
+
+ManagedFile open_managed_file(const fs::path& path) {
     const auto shard_path = path.parent_path();
     const Directory root(shard_path.parent_path());
     if (!root) {
-        return {};
+        return {{}, root.missing()};
     }
     const Directory shard(shard_path, &root);
     if (!shard) {
-        return {};
+        return {{}, shard.missing()};
     }
-    return open_regular_file(shard.child(path.filename()), false, shard.native());
+    bool missing = false;
+    auto file = open_regular_file(shard.child(path.filename()), /*follow_symlinks=*/false,
+                                  shard.native(), /*reuse=*/false, &missing);
+    return {std::move(file), missing};
 }
 
 } // namespace
@@ -465,17 +500,21 @@ StoredFile store(const fs::path& media_root, const fs::path& source) {
     return stored;
 }
 
-bool probe_readable(const fs::path& path) {
-    File in = open_managed_file(path);
+ImageFileState probe_file_state(const fs::path& path) {
+    auto [in, missing] = open_managed_file(path);
     if (!in) {
-        return false;
+        return missing ? ImageFileState::Missing : ImageFileState::Unavailable;
     }
     std::fgetc(in.get());
-    return !std::ferror(in.get());
+    return std::ferror(in.get()) ? ImageFileState::Unavailable : ImageFileState::Present;
+}
+
+bool probe_readable(const fs::path& path) {
+    return probe_file_state(path) == ImageFileState::Present;
 }
 
 std::optional<std::string> hash_file(const fs::path& path) {
-    File in = open_managed_file(path);
+    File in = open_managed_file(path).stream;
     if (!in) {
         return std::nullopt;
     }

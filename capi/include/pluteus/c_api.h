@@ -28,10 +28,21 @@ typedef int32_t pluteus_status_t;
 #define PLUTEUS_IO_ERROR 7
 #define PLUTEUS_CORRUPT 8
 #define PLUTEUS_UNSUPPORTED_VERSION 9
+#define PLUTEUS_UNSUPPORTED_FORMAT 10
 
 #define PLUTEUS_MEDIA_BOOK 0
 #define PLUTEUS_MEDIA_CD 1
 #define PLUTEUS_MEDIA_DVD 2
+
+#define PLUTEUS_IMAGE_COVER 0
+#define PLUTEUS_IMAGE_PHOTO 1
+
+#define PLUTEUS_IMAGE_FILE_PRESENT 0
+/* The media folder, shard or image file does not exist. */
+#define PLUTEUS_IMAGE_FILE_MISSING 1
+/* The managed path cannot be read: the media folder or shard is not a real directory,
+ * the image is not a readable regular file, or any of these is a symlink or reparse point. */
+#define PLUTEUS_IMAGE_FILE_UNAVAILABLE 2
 
 typedef struct pluteus_item_view {
     uint64_t id;
@@ -51,20 +62,38 @@ typedef struct pluteus_item_summary {
     const char* creator;
 } pluteus_item_summary_t;
 
+typedef struct pluteus_image_view {
+    uint64_t id;
+    uint64_t item_id;
+    uint64_t bytes;
+    int32_t role;
+    /* A PLUTEUS_IMAGE_FILE_* value, checked at the time of the call. */
+    int32_t file_state;
+    const char* sha256;
+    /* Absolute path of the library's copy. Pass it to native image loaders only when
+     * file_state is PLUTEUS_IMAGE_FILE_PRESENT. */
+    const char* path;
+} pluteus_image_view_t;
+
 /* All strings and paths are UTF-8. A handle must not be used concurrently.
  *
- * Strings in returned views are borrowed. They stay valid until the next successful call
- * that changes the catalog (add, update or remove) or destruction of the handle. Do not
- * free them. On failure, output parameters are unchanged.
+ * Strings in returned views are borrowed. They stay valid until the next successful add,
+ * update, remove, image add or image remove through the handle, or destruction of the
+ * handle. Every successful image add counts, including one that returns an existing image
+ * and leaves the catalog unchanged. Do not free them. On failure, output parameters are
+ * unchanged.
  *
- * The first read starts a snapshot shared by all read calls. Changes by other
- * handles or processes are visible only in a new snapshot, started by reading after
- * a successful change through this handle or after reopening. A file-backed snapshot
- * holds a read transaction; close idle handles to avoid holding back WAL checkpoints. */
+ * The first item or image read after opening, or after a successful change through the
+ * handle, starts a read snapshot. Later item and image reads share it, so changes made
+ * through another handle or process appear only in the next snapshot. File-backed items
+ * are fetched on demand within the snapshot. An open snapshot keeps a read transaction
+ * that may delay WAL checkpoints; close idle handles. Snapshots cover catalog records
+ * only: pluteus_image_at checks the library copy on every call, so a deleted or
+ * restored media file is reflected in file_state immediately. */
 
 /* Opens a library folder, creating it and its catalog if needed. */
 PLUTEUS_API pluteus_status_t pluteus_repo_open(const char* library_dir, pluteus_repo_t** out_repo);
-/* An empty in-memory catalog. */
+/* An empty in-memory catalog. Image additions return PLUTEUS_INVALID_ARGUMENT. */
 PLUTEUS_API pluteus_status_t pluteus_repo_create(pluteus_repo_t** out_repo);
 PLUTEUS_API void pluteus_repo_destroy(pluteus_repo_t* repo);
 
@@ -78,6 +107,7 @@ PLUTEUS_API pluteus_status_t pluteus_repo_update(pluteus_repo_t* repo, uint64_t 
                                                 const char* title, const char* creator,
                                                 int32_t release_year, const char* external_id,
                                                 const char* notes);
+/* Also removes the item's image records. Media files are kept. */
 PLUTEUS_API pluteus_status_t pluteus_repo_remove(pluteus_repo_t* repo, uint64_t id);
 PLUTEUS_API pluteus_status_t pluteus_repo_get(const pluteus_repo_t* repo, uint64_t id,
                                              pluteus_item_view_t* out_item);
@@ -90,6 +120,25 @@ PLUTEUS_API pluteus_status_t pluteus_repo_item_at(const pluteus_repo_t* repo, ui
 /* Same order and view lifetime as item_at, without loading external IDs or notes. */
 PLUTEUS_API pluteus_status_t pluteus_repo_summary_at(const pluteus_repo_t* repo, uint64_t index,
                                                     pluteus_item_summary_t* out_item);
+
+/* Copies a JPEG, PNG, GIF, WebP or BMP file into the library. Adding a cover turns the
+ * previous cover into a photo. Content the item already has returns the existing image ID
+ * (promoted to cover if requested) and restores a missing or damaged library copy.
+ * out_image_id may be null. */
+PLUTEUS_API pluteus_status_t pluteus_image_add_file(pluteus_repo_t* repo, uint64_t item_id,
+                                                   int32_t role, const char* source_path,
+                                                   uint64_t* out_image_id);
+/* Cover first, then photos in the order they became photos: a new photo, or a cover
+ * demoted by a newer cover, goes last. */
+PLUTEUS_API pluteus_status_t pluteus_image_count(const pluteus_repo_t* repo, uint64_t item_id,
+                                                uint64_t* out_count);
+/* Reports problems with the library copy through file_state, not the status, so the
+ * image's metadata is always available. PLUTEUS_IO_ERROR means the catalog itself could
+ * not be read. */
+PLUTEUS_API pluteus_status_t pluteus_image_at(const pluteus_repo_t* repo, uint64_t item_id,
+                                             uint64_t index, pluteus_image_view_t* out_image);
+/* Removes the record only; the media file is kept. */
+PLUTEUS_API pluteus_status_t pluteus_image_remove(pluteus_repo_t* repo, uint64_t image_id);
 
 #ifdef __cplusplus
 }

@@ -114,19 +114,30 @@ The ABI uses opaque handles and status codes. Open a library with
 Destroy handles with `pluteus_repo_destroy`. The catalog assigns item IDs.
 Views return non-null strings, using empty strings for omitted `external_id`
 and `notes`. Do not free these borrowed strings. They expire on the next
-successful change through the handle (add, update or remove) or on handle
-destruction. The first read starts a snapshot shared by count, lookup and
-enumeration. The next read after a successful change through that handle or
-after reopening starts a fresh snapshot that can see changes from other
-handles. File-backed reads fetch items on demand, but an open read snapshot
-can delay WAL checkpoints. Writes release their own read snapshot before
-attempting a passive checkpoint; other readers can still delay recycling.
-Close idle handles to avoid holding the WAL open. File-backed enumeration
-orders rows by ASCII case-insensitive title, then ID. In-memory enumeration
-fetches rows on demand in insertion (ID) order, even after a title update.
-Use `pluteus_repo_summary_at` for list displays that do not need external IDs
-or notes. It shares the same ordering, snapshot, and borrowed string lifetime
-as full-item enumeration.
+successful change through the handle (add, update, remove, image add or remove)
+or on handle destruction. Every successful image add counts, even one that
+returns an existing image and leaves the catalog unchanged. The first item or
+image read starts a snapshot shared by count, lookup, enumeration and image
+lists. The next read after a successful change through that handle or after
+reopening starts a fresh snapshot that can see changes from other handles.
+File-backed reads fetch items on demand, but an open read snapshot can delay
+WAL checkpoints. Writes release their own read snapshot
+before attempting a passive checkpoint; other readers can still delay
+recycling. Close idle handles to avoid holding the WAL open. File-backed
+enumeration orders rows by ASCII case-insensitive title, then ID. In-memory
+enumeration fetches rows on demand in insertion (ID) order, even after a title
+update. Use `pluteus_repo_summary_at` for list displays that do not need
+external IDs or notes. It shares the same ordering, snapshot, and borrowed
+string lifetime as full-item enumeration. Each item's image list is cached per
+handle; like item reads, changes made through another handle or process appear
+after a new snapshot or reopening. Image lists put the cover first, then photos in the
+order they became photos; a cover demoted by a newer cover goes last.
+`pluteus_image_at` reports each library copy's `file_state` as present,
+missing or unavailable. Unlike catalog records, it checks the file on every
+call, so deleting or restoring a media file is visible without a new
+snapshot. An absent media folder, shard or file is missing;
+a symlink, reparse point, wrong entry type or unreadable path is unavailable.
+Pass `path` to an image loader only when the copy is present.
 The CLI and Qt targets depend on `//capi:pluteus_c` with `link_style = "static"`
 so Buck2 links the C ABI and core archives into each executable. For native
 consumers outside Buck2, use the self-contained ABI v2 shared library

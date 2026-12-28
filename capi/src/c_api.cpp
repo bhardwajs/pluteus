@@ -11,6 +11,15 @@
 #include <string>
 #include <utility>
 
+namespace {
+
+struct ImageEntry {
+    pluteus::ImageRecord record;
+    std::string path;
+};
+
+} // namespace
+
 // Caches back the borrowed strings in returned views; see the lifetime rule in c_api.h.
 struct pluteus_repo {
     explicit pluteus_repo(pluteus::CatalogRepository repo) : repository(std::move(repo)) {}
@@ -19,6 +28,7 @@ struct pluteus_repo {
         snapshot.reset();
         views.clear();
         summary_views.clear();
+        images.clear();
         repository.checkpoint_wal_if_needed();
     }
 
@@ -26,11 +36,21 @@ struct pluteus_repo {
     mutable std::optional<pluteus::CatalogRepository::ReadSnapshot> snapshot;
     mutable std::map<uint64_t, pluteus::CatalogItem> views;
     mutable std::map<uint64_t, pluteus::CatalogItemSummary> summary_views;
+    mutable std::map<uint64_t, std::vector<ImageEntry>> images;
 };
 
 static_assert(static_cast<int32_t>(pluteus::MediaType::Book) == PLUTEUS_MEDIA_BOOK);
 static_assert(static_cast<int32_t>(pluteus::MediaType::CD) == PLUTEUS_MEDIA_CD);
 static_assert(static_cast<int32_t>(pluteus::MediaType::DVD) == PLUTEUS_MEDIA_DVD);
+static_assert(static_cast<int32_t>(pluteus::ImageRole::Cover) == PLUTEUS_IMAGE_COVER);
+static_assert(static_cast<int32_t>(pluteus::ImageRole::Photo) == PLUTEUS_IMAGE_PHOTO);
+static_assert(static_cast<int32_t>(pluteus::ImageFileState::Present) ==
+              PLUTEUS_IMAGE_FILE_PRESENT);
+static_assert(static_cast<int32_t>(pluteus::ImageFileState::Missing) ==
+              PLUTEUS_IMAGE_FILE_MISSING);
+static_assert(static_cast<int32_t>(pluteus::ImageFileState::Unavailable) ==
+              PLUTEUS_IMAGE_FILE_UNAVAILABLE);
+
 namespace {
 
 pluteus_status_t status_of(pluteus::ErrorCode code) {
@@ -46,6 +66,7 @@ pluteus_status_t status_of(pluteus::ErrorCode code) {
     case pluteus::ErrorCode::UnsupportedVersion:
         return PLUTEUS_UNSUPPORTED_VERSION;
     case pluteus::ErrorCode::UnsupportedFormat:
+        return PLUTEUS_UNSUPPORTED_FORMAT;
     case pluteus::ErrorCode::Internal:
         break;
     }
@@ -241,6 +262,90 @@ pluteus_status_t pluteus_repo_summary_at(const pluteus_repo_t* repo, uint64_t in
         }
         const auto stored = repo->summary_views.try_emplace(item->id, std::move(*item)).first;
         *out_item = view_of(stored->second);
+        return PLUTEUS_OK;
+    });
+}
+
+pluteus_status_t pluteus_image_add_file(pluteus_repo_t* repo, uint64_t item_id, int32_t role,
+                                        const char* source_path, uint64_t* out_image_id) {
+    if (!repo || !source_path || !*source_path ||
+        (role != PLUTEUS_IMAGE_COVER && role != PLUTEUS_IMAGE_PHOTO)) {
+        return PLUTEUS_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        const auto id = repo->repository.add_image(item_id, static_cast<pluteus::ImageRole>(role),
+                                                   pluteus::path_from_utf8(source_path));
+        repo->changed();
+        if (out_image_id) {
+            *out_image_id = id;
+        }
+        return PLUTEUS_OK;
+    });
+}
+
+namespace {
+
+const std::vector<ImageEntry>& images_of(const pluteus_repo_t* repo, uint64_t item_id) {
+    auto it = repo->images.find(item_id);
+    if (it == repo->images.end()) {
+        std::vector<ImageEntry> entries;
+        auto records = repo->repository.library_dir().empty()
+                           ? repo->repository.images(item_id)
+                           : file_snapshot(repo).images(item_id);
+        for (auto& record : records) {
+            auto path = pluteus::path_to_utf8(record.path);
+            entries.push_back({std::move(record), std::move(path)});
+        }
+        it = repo->images.emplace(item_id, std::move(entries)).first;
+    }
+    return it->second;
+}
+
+} // namespace
+
+pluteus_status_t pluteus_image_count(const pluteus_repo_t* repo, uint64_t item_id,
+                                     uint64_t* out_count) {
+    if (!repo || !out_count) {
+        return PLUTEUS_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        *out_count = images_of(repo, item_id).size();
+        return PLUTEUS_OK;
+    });
+}
+
+pluteus_status_t pluteus_image_at(const pluteus_repo_t* repo, uint64_t item_id, uint64_t index,
+                                  pluteus_image_view_t* out_image) {
+    if (!repo || !out_image) {
+        return PLUTEUS_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        const auto& entries = images_of(repo, item_id);
+        if (index >= entries.size()) {
+            return PLUTEUS_OUT_OF_RANGE;
+        }
+        const auto& [record, path] = entries[index];
+        const auto state = pluteus::CatalogRepository::image_file_state(record);
+        *out_image = {record.id,
+                      record.item_id,
+                      record.bytes,
+                      static_cast<int32_t>(record.role),
+                      static_cast<int32_t>(state),
+                      record.sha256.c_str(),
+                      path.c_str()};
+        return PLUTEUS_OK;
+    });
+}
+
+pluteus_status_t pluteus_image_remove(pluteus_repo_t* repo, uint64_t image_id) {
+    if (!repo) {
+        return PLUTEUS_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        if (!repo->repository.remove_image(image_id)) {
+            return PLUTEUS_NOT_FOUND;
+        }
+        repo->changed();
         return PLUTEUS_OK;
     });
 }

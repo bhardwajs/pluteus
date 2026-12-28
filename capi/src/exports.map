@@ -10,5 +10,9 @@
         pluteus_repo_count;
         pluteus_repo_item_at;
         pluteus_repo_summary_at;
+        pluteus_image_add_file;
+        pluteus_image_count;
+        pluteus_image_at;
+        pluteus_image_remove;
     local: *;
 };

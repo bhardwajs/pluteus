@@ -176,7 +176,8 @@ struct CatalogRepository::Impl {
 };
 
 struct CatalogRepository::ReadSnapshot::Impl {
-    explicit Impl(const char* db_path) : db(db_path, sql::Db::Access::ReadOnly) {
+    Impl(const char* db_path, const fs::path& media_root)
+        : media_root(media_root), db(db_path, sql::Db::Access::ReadOnly) {
         set_lock_timeout(db);
         db.exec("BEGIN");
         // BEGIN is deferred; the first table access pins the database snapshot.
@@ -184,13 +185,14 @@ struct CatalogRepository::ReadSnapshot::Impl {
         pin.step();
     }
 
+    fs::path media_root;
     sql::Db db;
     OrderedCursor items;
     OrderedCursor summaries;
 };
 
-CatalogRepository::ReadSnapshot::ReadSnapshot(const char* db_path)
-    : impl_(std::make_unique<Impl>(db_path)) {}
+CatalogRepository::ReadSnapshot::ReadSnapshot(const char* db_path, const fs::path& media_root)
+    : impl_(std::make_unique<Impl>(db_path, media_root)) {}
 CatalogRepository::ReadSnapshot::ReadSnapshot(ReadSnapshot&&) noexcept = default;
 CatalogRepository::ReadSnapshot& CatalogRepository::ReadSnapshot::operator=(ReadSnapshot&&) noexcept =
     default;
@@ -210,6 +212,10 @@ std::optional<CatalogItem> CatalogRepository::ReadSnapshot::item_at(std::uint64_
 
 std::optional<CatalogItemSummary> CatalogRepository::ReadSnapshot::summary_at(std::uint64_t index) {
     return impl_->summaries.at(impl_->db, index, kSummaryColumns, read_summary);
+}
+
+std::vector<ImageRecord> CatalogRepository::ReadSnapshot::images(std::uint64_t item_id) const {
+    return read_images(impl_->db, impl_->media_root, item_id);
 }
 
 CatalogRepository CatalogRepository::open(const fs::path& library_dir, WalCheckpoint checkpoint) {
@@ -308,7 +314,7 @@ CatalogRepository::ReadSnapshot CatalogRepository::read_snapshot() const {
     if (library_dir().empty()) {
         throw Error(ErrorCode::InvalidArgument, "read snapshots require a file-backed catalog");
     }
-    return ReadSnapshot(impl_->db.filename());
+    return ReadSnapshot(impl_->db.filename(), impl_->media_root);
 }
 
 std::uint64_t CatalogRepository::add_image(std::uint64_t item_id, ImageRole role,
@@ -383,6 +389,10 @@ bool CatalogRepository::remove_image(std::uint64_t image_id) {
     sql::Stmt stmt(impl_->db, "DELETE FROM images WHERE id = ?");
     stmt.bind(1, static_cast<std::int64_t>(image_id)).step();
     return impl_->db.changes() > 0;
+}
+
+ImageFileState CatalogRepository::image_file_state(const ImageRecord& image) {
+    return image.path.empty() ? ImageFileState::Missing : media::probe_file_state(image.path);
 }
 
 const fs::path& CatalogRepository::library_dir() const noexcept {
