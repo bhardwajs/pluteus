@@ -1,0 +1,70 @@
+name: Native coverage
+
+on: pull_request
+
+permissions:
+  contents: read
+
+env:
+  BUCK2_VERSION: 2026-12-15
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v6
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          ref: ${{ format('refs/pull/{0}/head', github.event.pull_request.number) }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install coverage dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang-21 libclang-rt-21-dev lld-21 llvm-21 python3-venv unzip zstd
+          echo /usr/lib/llvm-21/bin >> "$GITHUB_PATH"
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/coverage-venv"
+          "$RUNNER_TEMP/coverage-venv/bin/pip" install 'diff-cover==9.7.1'
+          echo "$RUNNER_TEMP/coverage-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Buck2
+        id: buck2-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/bin/buck2
+          key: buck2-${{ runner.os }}-${{ env.BUCK2_VERSION }}
+
+      - name: Install Buck2
+        if: steps.buck2-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL \
+            "https://github.com/meta/buck2/releases/download/${BUCK2_VERSION}/buck2-x86_64-unknown-linux-gnu.zst" \
+            | zstd -d -o "$HOME/.local/bin/buck2"
+          chmod +x "$HOME/.local/bin/buck2"
+
+      - name: Report overall and changed-line coverage
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          bash tools/coverage.sh "$BASE_SHA" | tee "$RUNNER_TEMP/coverage.md"
+          cat "$RUNNER_TEMP/coverage.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop Buck2 daemon
+        if: always()
+        run: |
+          if [ -x "$HOME/.local/bin/buck2" ]; then
+            "$HOME/.local/bin/buck2" kill
+          fi

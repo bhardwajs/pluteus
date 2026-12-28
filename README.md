@@ -93,6 +93,15 @@ detection and uses exit code `86` for sanitizer findings so they can't be
 mistaken for expected CLI errors (exit code `1`). It does not add runtime tests
 for the Qt, WinUI, or Android/JNI applications.
 
+The **Native coverage** workflow reports overall coverage and coverage of
+changed executable lines in the pull request's Actions run summary. It measures
+the Linux core, C ABI, and CLI, not the UI, JNI, tests, or bundled SQLite. Coverage
+is informational; there is no minimum threshold.
+
+To reproduce the report on Linux, install `llvm-profdata` and `llvm-cov` from
+the same LLVM release as Clang, plus `diff-cover`, then run
+`bash tools/coverage.sh <base-commit>` from the PR branch.
+
 ```sh
 buck2 run //cli:pluteus -- help
 buck2 test //core/tests:repository_test //capi/... //cli:output_test

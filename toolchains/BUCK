@@ -18,6 +18,9 @@ SANITIZER_COMPILE_FLAGS = [
     "-fno-omit-frame-pointer",
 ] if SANITIZERS else []
 SANITIZER_LINK_FLAGS = ["-fsanitize=address,undefined"] if SANITIZERS else []
+COVERAGE = read_config("pluteus", "coverage", "false") == "true"
+COVERAGE_COMPILE_FLAGS = ["-fprofile-instr-generate", "-fcoverage-mapping"] if COVERAGE else []
+COVERAGE_LINK_FLAGS = ["-fprofile-instr-generate"] if COVERAGE else []
 
 system_cxx_toolchain(
     name = "cxx",
@@ -52,7 +55,7 @@ system_cxx_toolchain(
         "DEFAULT": "clang",
     }),
     c_flags = select({
-        LINUX: SANITIZER_COMPILE_FLAGS,
+        LINUX: SANITIZER_COMPILE_FLAGS + COVERAGE_COMPILE_FLAGS,
         "DEFAULT": [],
     }),
     cxx_flags = select({
@@ -60,14 +63,14 @@ system_cxx_toolchain(
             "-std=c++23",
             "-Wall",
             "-Wextra",
-        ] + SANITIZER_COMPILE_FLAGS,
+        ] + SANITIZER_COMPILE_FLAGS + COVERAGE_COMPILE_FLAGS,
         WINDOWS: ["/clang:-std=c++23", "/clang:-Wall", "/clang:-Wextra", "/EHsc"],
         "DEFAULT": ["-std=c++23", "-Wall", "-Wextra"],
     }),
     link_flags = select({
         # Align ELF segments for 16 KB-page devices regardless of NDK default.
         ANDROID: ["-static-libstdc++", "-Wl,-z,max-page-size=16384"],
-        LINUX: SANITIZER_LINK_FLAGS,
+        LINUX: SANITIZER_LINK_FLAGS + COVERAGE_LINK_FLAGS,
         "DEFAULT": [],
     }),
     visibility = ["PUBLIC"],

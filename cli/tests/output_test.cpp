@@ -225,6 +225,12 @@ Result run_cli(const std::filesystem::path& executable, int stdout_fd,
                std::FILE* stdout_capture, const std::vector<std::string>& arguments = {},
                bool limit_address_space = false, const std::filesystem::path& directory = {},
                std::vector<std::string> environment = {}) {
+    if (!environment.empty()) {
+        // Keep the child environment isolated without losing coverage profiles.
+        if (const char* profile = std::getenv("LLVM_PROFILE_FILE"); profile && *profile) {
+            environment.push_back(std::string("LLVM_PROFILE_FILE=") + profile);
+        }
+    }
     std::vector<char*> envp;
     for (auto& variable : environment) {
         envp.push_back(variable.data());
