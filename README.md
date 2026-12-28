@@ -76,6 +76,23 @@ use a clean build after replacing them in place.
 GitHub Actions builds the Qt application and runs the core, C ABI, and CLI tests on
 pull requests and `v*` tags using Ubuntu 26.04.
 
+To run the native C/C++ tests with AddressSanitizer (including LeakSanitizer)
+and UndefinedBehaviorSanitizer on Linux, use Clang with its matching
+compiler-rt runtime and run:
+
+```sh
+buck2 test -c pluteus.sanitizers=true \
+  //core:media_test //core/tests:repository_test //capi/... //cli:output_test \
+  -- --env ASAN_OPTIONS=detect_leaks=1:exitcode=86 \
+  --env LSAN_OPTIONS=exitcode=86 --env UBSAN_OPTIONS=exitcode=86
+```
+
+The sanitizer configuration instruments the native test dependencies,
+including SQLite. This command matches the CI run: it explicitly enables leak
+detection and uses exit code `86` for sanitizer findings so they can't be
+mistaken for expected CLI errors (exit code `1`). It does not add runtime tests
+for the Qt, WinUI, or Android/JNI applications.
+
 ```sh
 buck2 run //cli:pluteus -- help
 buck2 test //core/tests:repository_test //capi/... //cli:output_test
