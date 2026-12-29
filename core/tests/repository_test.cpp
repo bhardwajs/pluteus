@@ -323,13 +323,19 @@ int test_migrate_v1_images() {
         "PRAGMA application_id = 0x504C5453; PRAGMA user_version = 1;"
         "INSERT INTO items (id, type, title, creator, release_year)"
         " VALUES (7, 0, 'Existing', 'Author', 2025);"));
+    CHECK(error_of([&] { CatalogRepository::open_read_only(older); }) ==
+          ErrorCode::UnsupportedVersion);
+    CHECK(schema_version(older_db) == 1 && journal_mode(older_db) == "delete");
     const auto malformed = dir.path / "malformed";
     fs::create_directory(malformed);
     const auto malformed_db = malformed / "catalog.db";
     CHECK(fs::copy_file(older_db, malformed_db));
     CHECK(create_database(malformed_db, "CREATE TABLE images (unexpected INTEGER)"));
+    CHECK(error_of([&] { CatalogRepository::open_read_only(malformed); }) == ErrorCode::Corrupt);
     CHECK(error_of([&] { CatalogRepository::open(malformed); }) == ErrorCode::Corrupt);
     CHECK(schema_version(malformed_db) == 1 && journal_mode(malformed_db) == "delete");
+    CHECK(create_database(malformed_db, "PRAGMA user_version = 0"));
+    CHECK(error_of([&] { CatalogRepository::open_read_only(malformed); }) == ErrorCode::Corrupt);
     const auto source = dir.path / "cover.png";
     write_file(source, kPng);
     std::uint64_t image = 0;
@@ -343,6 +349,32 @@ int test_migrate_v1_images() {
     }
     const auto images = CatalogRepository::open(older).images(7);
     CHECK(images.size() == 1 && images[0].id == image && fs::is_regular_file(images[0].path));
+    return EXIT_SUCCESS;
+}
+
+int test_read_only_open() {
+    TempDir dir;
+    const auto missing = dir.path / "missing-library";
+    CHECK(error_of([&] { CatalogRepository::open_read_only(missing); }) == ErrorCode::Io);
+    CHECK(!fs::exists(missing));
+
+    const auto current = dir.path / "current";
+    const auto source = dir.path / "cover.png";
+    write_file(source, kPng);
+    {
+        auto writable = CatalogRepository::open(current);
+        writable.add({0, MediaType::Book, "Read only", "Author", 2025, "", ""});
+    }
+    {
+        auto readonly = CatalogRepository::open_read_only(current);
+        CHECK(readonly.count() == 1);
+        CHECK(error_of([&] {
+                  readonly.add({0, MediaType::Book, "No write", "Author", 2025, "", ""});
+              }) == ErrorCode::Io);
+        CHECK(error_of([&] { readonly.add_image(1, ImageRole::Cover, source); }) == ErrorCode::Io);
+        CHECK(readonly.images(1).empty());
+    }
+    CHECK(schema_version(current / "catalog.db") == 2 && !fs::exists(current / "media"));
     return EXIT_SUCCESS;
 }
 
@@ -478,6 +510,61 @@ int test_wal_required() {
     CHECK(sqlite3_vfs_unregister(&no_wal) == SQLITE_OK);
     CHECK(result == ErrorCode::Io);
     CHECK(journal_mode(dir.path / "catalog.db") == "delete");
+    return EXIT_SUCCESS;
+}
+
+int test_readonly_error_codes() {
+    TempDir dir;
+    CatalogRepository::open(dir.path);
+    int injected_rc = SQLITE_OK;
+    auto* native = sqlite3_vfs_find(nullptr);
+    CHECK(native);
+    auto fault_vfs = *native;
+    fault_vfs.zName = "pluteus-test-readonly-errors";
+    fault_vfs.pAppData = &injected_rc;
+    fault_vfs.xOpen = [](sqlite3_vfs* vfs, sqlite3_filename name, sqlite3_file* file, int flags,
+                         int* out_flags) {
+        const int rc = *static_cast<int*>(vfs->pAppData);
+        if ((flags & SQLITE_OPEN_WAL) && rc == SQLITE_READONLY_DIRECTORY) {
+            return rc;
+        }
+        if ((flags & (SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READONLY)) ==
+                (SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READONLY) &&
+            rc == SQLITE_READONLY) {
+            return rc;
+        }
+        auto* parent = vfs->pNext;
+        const int open_rc = parent->xOpen(parent, name, file, flags, out_flags);
+        if (open_rc == SQLITE_OK &&
+            (flags & (SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READONLY)) ==
+                (SQLITE_OPEN_MAIN_DB | SQLITE_OPEN_READONLY) &&
+            rc == SQLITE_READONLY_CANTINIT) {
+            static sqlite3_io_methods methods;
+            methods = *file->pMethods;
+            // SQLite can recover from xShmMap returning CANTINIT by using a heap WAL index.
+            methods.xShmLock = [](sqlite3_file*, int, int, int) {
+                return SQLITE_READONLY_CANTINIT;
+            };
+            file->pMethods = &methods;
+        }
+        return open_rc;
+    };
+
+    for (const auto [rc, expected] : {
+             std::pair{SQLITE_READONLY_DIRECTORY, ErrorCode::JournalUnavailable},
+             std::pair{SQLITE_READONLY_CANTINIT, ErrorCode::JournalUnavailable},
+             std::pair{SQLITE_READONLY, ErrorCode::Io},
+         }) {
+        injected_rc = rc;
+        CHECK(sqlite3_vfs_register(&fault_vfs, 1) == SQLITE_OK);
+        const auto result = error_of([&] { CatalogRepository::open_read_only(dir.path); });
+        CHECK(sqlite3_vfs_unregister(&fault_vfs) == SQLITE_OK);
+        if (result != expected) {
+            std::fprintf(stderr, "SQLite fault %d: expected error %d, got %d\n", rc,
+                         static_cast<int>(expected), static_cast<int>(result));
+            return EXIT_FAILURE;
+        }
+    }
     return EXIT_SUCCESS;
 }
 
@@ -776,8 +863,10 @@ int test_invalid_image_path_metadata() {
 int main() {
     for (const auto test : {test_open_out_of_memory, test_temp_dir_collision, test_items,
                             test_title_rejects_nul, test_persistence_and_versions,
-                            test_migrate_v1_images, test_items_schema_objects, test_read_snapshots,
+                            test_migrate_v1_images, test_read_only_open,
+                            test_items_schema_objects, test_read_snapshots,
                             test_deferred_wal_checkpoint, test_wal_required,
+                            test_readonly_error_codes,
                             test_version_committed_during_open,
                             test_symlink_parent_resolution, test_concurrent_first_open,
                             test_images, test_image_file_state_for_ancestors,

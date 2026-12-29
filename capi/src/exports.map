@@ -1,6 +1,7 @@
 {
     global:
         pluteus_repo_open;
+        pluteus_repo_open_read_only;
         pluteus_repo_create;
         pluteus_repo_destroy;
         pluteus_repo_add;

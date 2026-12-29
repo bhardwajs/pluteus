@@ -4,6 +4,10 @@
 
 #include "pluteus/c_api.h"
 
+#ifdef PLUTEUS_CAPI_STATIC_TEST
+#include <sqlite3.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +38,35 @@ enum {
 };
 
 static const char kPng[] = "\x89PNG\r\n\x1A\ncover";
+
+#ifdef PLUTEUS_CAPI_STATIC_TEST
+static int injected_readonly_error;
+
+static int fault_vfs_open(sqlite3_vfs* vfs, const char* name, sqlite3_file* file, int flags,
+                          int* out_flags) {
+    if ((flags & SQLITE_OPEN_WAL) && injected_readonly_error == SQLITE_READONLY_DIRECTORY) {
+        return injected_readonly_error;
+    }
+    sqlite3_vfs* parent = vfs->pNext;
+    return parent->xOpen(parent, name, file, flags, out_flags);
+}
+
+static int test_journal_unavailable(const char* library) {
+    sqlite3_vfs* native = sqlite3_vfs_find(NULL);
+    CHECK(native != NULL);
+    sqlite3_vfs fault_vfs = *native;
+    fault_vfs.zName = "pluteus-capi-test-readonly-error";
+    fault_vfs.xOpen = fault_vfs_open;
+    injected_readonly_error = SQLITE_READONLY_DIRECTORY;
+    CHECK(sqlite3_vfs_register(&fault_vfs, 1) == SQLITE_OK);
+
+    pluteus_repo_t* repo = NULL;
+    const pluteus_status_t status = pluteus_repo_open_read_only(library, &repo);
+    CHECK(sqlite3_vfs_unregister(&fault_vfs) == SQLITE_OK);
+    CHECK(status == PLUTEUS_JOURNAL_UNAVAILABLE && repo == NULL);
+    return EXIT_SUCCESS;
+}
+#endif
 
 static int remove_utf8(const char* path) {
 #ifdef _WIN32
@@ -159,6 +192,7 @@ static int test_in_memory(void) {
 
 static int test_library(const char* library, const char* source) {
     pluteus_repo_t* repo = NULL;
+    pluteus_repo_t* readonly = NULL;
     pluteus_repo_t* other = NULL;
     uint64_t id = 0;
     uint64_t image = 0;
@@ -171,7 +205,17 @@ static int test_library(const char* library, const char* source) {
     CHECK(pluteus_repo_open(NULL, &repo) == PLUTEUS_INVALID_ARGUMENT);
     CHECK(pluteus_repo_open("", &repo) == PLUTEUS_INVALID_ARGUMENT);
     CHECK(pluteus_repo_open(library, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_open_read_only(NULL, &readonly) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_open_read_only("", &readonly) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_open_read_only(library, NULL) == PLUTEUS_INVALID_ARGUMENT);
     CHECK(pluteus_repo_open(library, &repo) == PLUTEUS_OK);
+    CHECK(pluteus_repo_open_read_only(library, &readonly) == PLUTEUS_OK);
+    CHECK(pluteus_repo_count(readonly, &count) == PLUTEUS_OK && count == 0);
+    uint64_t unchanged_id = 99;
+    CHECK(pluteus_repo_add(readonly, PLUTEUS_MEDIA_BOOK, "No write", "Author", 2020, NULL, NULL,
+                           &unchanged_id) == PLUTEUS_IO_ERROR &&
+          unchanged_id == 99);
+    pluteus_repo_destroy(readonly);
     CHECK(pluteus_repo_add(repo, PLUTEUS_MEDIA_BOOK, "Book \xE2\x98\x83", "Author", 2020, "isbn",
                            NULL, &id)
           == PLUTEUS_OK);
@@ -526,6 +570,11 @@ int main(void) {
     }
     fclose(file);
     int result = test_library(library_utf8, source_utf8);
+#ifdef PLUTEUS_CAPI_STATIC_TEST
+    if (result == EXIT_SUCCESS) {
+        result = test_journal_unavailable(library_utf8);
+    }
+#endif
     if (result == EXIT_SUCCESS) {
         result = test_image_snapshot_refresh(library_utf8, source_utf8);
     }
@@ -575,6 +624,11 @@ int main(void) {
     }
     fclose(file);
     result = test_library(library, source);
+#ifdef PLUTEUS_CAPI_STATIC_TEST
+    if (result == EXIT_SUCCESS) {
+        result = test_journal_unavailable(library);
+    }
+#endif
     if (result == EXIT_SUCCESS) {
         result = test_image_snapshot_refresh(library, source);
     }

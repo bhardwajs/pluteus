@@ -22,6 +22,10 @@ QString describe(pluteus_status_t status) {
         return QObject::tr("not found");
     case PLUTEUS_IO_ERROR:
         return QObject::tr("file or database I/O error");
+    case PLUTEUS_JOURNAL_UNAVAILABLE:
+        return QObject::tr("SQLite cannot create the catalog's journal or WAL sidecar files. "
+                           "Close all applications using the catalog, then copy the entire "
+                           "library to a writable directory and open the copy.");
     case PLUTEUS_CORRUPT:
         return QObject::tr("the catalog database is damaged or is not a Pluteus catalog");
     case PLUTEUS_UNSUPPORTED_VERSION:

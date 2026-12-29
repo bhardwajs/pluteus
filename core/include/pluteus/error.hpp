@@ -12,6 +12,7 @@ enum class ErrorCode {
     Corrupt,
     UnsupportedVersion,
     UnsupportedFormat,
+    JournalUnavailable,
     Internal,
 };
 

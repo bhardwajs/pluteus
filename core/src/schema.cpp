@@ -64,6 +64,7 @@ void validate_schema(Db& db, std::int64_t version) {
     };
     // SQLite stores declarations without the trailing semicolon. Its metadata
     // pragmas cannot distinguish an ordinary rowid alias from AUTOINCREMENT.
+    constexpr std::array<Object, 0> version_zero{};
     constexpr Object version_one[] = {
         {"items", "table", "items", kItemsSchemaV1},
         {"items_by_title", "index", "items", kItemsIndexV1},
@@ -88,7 +89,9 @@ void validate_schema(Db& db, std::int64_t version) {
             }
         }
     };
-    if (version == 1) {
+    if (version == 0) {
+        validate_objects(version_zero);
+    } else if (version == 1) {
         validate_objects(version_one);
     } else if (version == 2) {
         validate_objects(version_two);
@@ -156,6 +159,22 @@ void migrate(Db& db) {
     db.exec(("PRAGMA application_id = " + std::to_string(kApplicationId)).c_str());
     db.exec(("PRAGMA user_version = " + std::to_string(target)).c_str());
     tx.commit();
+}
+
+void validate_existing(Db& db) {
+    if (pragma(db, "application_id") != kApplicationId) {
+        throw Error(ErrorCode::Corrupt, "not a Pluteus catalog database");
+    }
+    const auto target = static_cast<std::int64_t>(kMigrations.size());
+    const auto version = pragma(db, "user_version");
+    if (version < 0) {
+        throw Error(ErrorCode::Corrupt, "negative catalog schema version");
+    }
+    reject_newer_version(version, target);
+    validate_schema(db, version);
+    if (version != target) {
+        throw Error(ErrorCode::UnsupportedVersion, "catalog requires a schema migration");
+    }
 }
 
 } // namespace pluteus::sql

@@ -29,6 +29,9 @@ typedef int32_t pluteus_status_t;
 #define PLUTEUS_CORRUPT 8
 #define PLUTEUS_UNSUPPORTED_VERSION 9
 #define PLUTEUS_UNSUPPORTED_FORMAT 10
+/* SQLite could not create or initialize the catalog's rollback journal or WAL sidecar
+ * files, typically because the library directory is read-only. */
+#define PLUTEUS_JOURNAL_UNAVAILABLE 11
 
 #define PLUTEUS_MEDIA_BOOK 0
 #define PLUTEUS_MEDIA_CD 1
@@ -93,6 +96,12 @@ typedef struct pluteus_image_view {
 
 /* Opens a library folder, creating it and its catalog if needed. */
 PLUTEUS_API pluteus_status_t pluteus_repo_open(const char* library_dir, pluteus_repo_t** out_repo);
+/* Opens an existing current-version catalog without creating or migrating it.
+ * Returns PLUTEUS_IO_ERROR if catalog.db is missing. Both valid older catalogs that
+ * need migration and newer catalogs that need a newer Pluteus return
+ * PLUTEUS_UNSUPPORTED_VERSION. The returned handle does not allow catalog writes. */
+PLUTEUS_API pluteus_status_t pluteus_repo_open_read_only(const char* library_dir,
+                                                        pluteus_repo_t** out_repo);
 /* An empty in-memory catalog. Image additions return PLUTEUS_INVALID_ARGUMENT. */
 PLUTEUS_API pluteus_status_t pluteus_repo_create(pluteus_repo_t** out_repo);
 PLUTEUS_API void pluteus_repo_destroy(pluteus_repo_t* repo);

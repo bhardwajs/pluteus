@@ -115,7 +115,12 @@ ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_
 ```
 
 The ABI uses opaque handles and status codes. Open a library with
-`pluteus_repo_open`, or create an in-memory catalog with `pluteus_repo_create`.
+`pluteus_repo_open`, or use `pluteus_repo_open_read_only` for an existing
+current-version catalog without creating, migrating, or allowing writes to it.
+A read-only open returns `PLUTEUS_IO_ERROR` if `catalog.db` is missing and
+`PLUTEUS_UNSUPPORTED_VERSION` if a valid older catalog needs migration or the
+catalog requires a newer Pluteus. Create an in-memory catalog with
+`pluteus_repo_create`.
 Destroy handles with `pluteus_repo_destroy`. The catalog assigns item IDs.
 Views return non-null strings, using empty strings for omitted `external_id`
 and `notes`. Do not free these borrowed strings. They expire on the next
