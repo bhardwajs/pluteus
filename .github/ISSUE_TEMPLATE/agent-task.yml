@@ -1,0 +1,47 @@
+name: Agent task
+description: Define a bounded implementation task with observable acceptance criteria.
+title: "[Task] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A maintainer must approve scope before assigning this task to an agent.
+        See docs/agent-development.md. This template does not launch automation.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Desired behavior and acceptance criteria
+      description: Describe observable results, including error and edge-case behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Allowed scope and non-goals
+      description: Specify what may change and what must remain unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: platforms
+    attributes:
+      label: Affected layers, platforms, and compatibility
+      description: Include schema/ABI constraints and relevant consumers.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction or existing failing test
+      description: Use synthetic data; do not attach personal catalogs or secrets.
+  - type: textarea
+    id: validation
+    attributes:
+      label: Required validation
+      description: Name check profiles, regression cases, and any manual UI/device checks.
+    validations:
+      required: true
+  - type: textarea
+    id: decisions
+    attributes:
+      label: Decisions requiring maintainer input
+      description: Identify unresolved behavior, scope, or architecture decisions.

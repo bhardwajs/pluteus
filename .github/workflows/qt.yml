@@ -9,15 +9,13 @@ on:
 permissions:
   contents: read
 
-env:
-  BUCK2_VERSION: 2026-12-15
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
+    name: Qt and native checks
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v6
@@ -28,49 +26,20 @@ jobs:
           ref: ${{ github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || '' }}
           persist-credentials: false
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            clang libclang-rt-dev lld llvm python3 pkg-config \
-            qt6-base-dev qt6-base-dev-tools unzip zstd
-
       - name: Cache Buck2
         id: buck2-cache
         uses: actions/cache@v5
         with:
-          path: ~/.local/bin/buck2
-          key: buck2-${{ runner.os }}-${{ env.BUCK2_VERSION }}
+          path: |
+            ~/.local/bin/buck2
+            ~/.local/bin/pluteus-buck2-version
+          key: buck2-${{ runner.os }}-${{ hashFiles('tools/dev/buck2-version', 'tools/dev/buck2.sha256') }}
 
-      - name: Install Buck2
-        if: steps.buck2-cache.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL \
-            "https://github.com/meta/buck2/releases/download/${BUCK2_VERSION}/buck2-x86_64-unknown-linux-gnu.zst" \
-            | zstd -d -o "$HOME/.local/bin/buck2"
-          chmod +x "$HOME/.local/bin/buck2"
+      - name: Install build dependencies and Buck2
+        run: bash tools/dev/bootstrap-linux.sh --install
 
-      - name: Configure Qt and build
-        run: |
-          export PATH="$HOME/.local/bin:$PATH"
-          qt_include_dir="$(pkg-config --variable=includedir Qt6Core)"
-          qt_tool_dir="$(pkg-config --variable=libexecdir Qt6Core)"
-          test -d "$qt_include_dir/QtWidgets"
-          for tool in moc uic rcc; do
-            test -x "$qt_tool_dir/$tool"
-          done
-          buck2 build \
-            --config "qt.include_dir=$qt_include_dir" \
-            --config "qt.tool_dir=$qt_tool_dir" \
-            //ui/qt:pluteus --show-output
-          capi_so="$(buck2 build '//capi:pluteus_c[shared]' --show-full-simple-output)"
-          readelf -d "$capi_so" | grep -F 'Library soname: [libpluteus_c.so.2]'
-
-      - name: Run core, C ABI, and CLI tests
-        run: |
-          export PATH="$HOME/.local/bin:$PATH"
-          buck2 test //core:media_test //core/tests:repository_test //capi/... //cli:output_test
+      - name: Run native tests, build Qt, and inspect C ABI
+        run: python3 tools/dev/check.py qt
 
       - name: Run ASan, LeakSanitizer, and UBSan tests
         run: |

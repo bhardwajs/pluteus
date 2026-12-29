@@ -5,9 +5,6 @@ on: pull_request
 permissions:
   contents: read
 
-env:
-  BUCK2_VERSION: 2026-12-15
-
 defaults:
   run:
     shell: bash
@@ -28,6 +25,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Read pinned Buck2 version
+        id: buck2-version
+        run: |
+          version="$(cat tools/dev/buck2-version)"
+          if [[ -z "$version" || "$version" == *$'\n'* ]]; then
+            echo "tools/dev/buck2-version must contain a single nonempty version." >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
       - name: Install coverage dependencies
         run: |
           sudo apt-get update
@@ -43,10 +50,12 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.local/bin/buck2
-          key: buck2-${{ runner.os }}-${{ env.BUCK2_VERSION }}
+          key: buck2-${{ runner.os }}-${{ steps.buck2-version.outputs.version }}
 
       - name: Install Buck2
         if: steps.buck2-cache.outputs.cache-hit != 'true'
+        env:
+          BUCK2_VERSION: ${{ steps.buck2-version.outputs.version }}
         run: |
           mkdir -p "$HOME/.local/bin"
           curl -fsSL \

@@ -1,0 +1,37 @@
+name: Copilot setup steps
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+      - tools/dev/**
+  pull_request:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+      - tools/dev/**
+
+permissions:
+  contents: read
+
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.local/bin/buck2
+            ~/.local/bin/pluteus-buck2-version
+          key: buck2-${{ runner.os }}-${{ hashFiles('tools/dev/buck2-version', 'tools/dev/buck2.sha256') }}
+      - name: Install native and Qt prerequisites
+        run: bash tools/dev/bootstrap-linux.sh --install
+      - name: Verify project builds and tests
+        run: python3 tools/dev/check.py qt

@@ -2,6 +2,12 @@
 
 A personal media catalog and metadata tracker for books, CDs, and DVDs.
 
+## Agent development
+
+[`AGENTS.md`](AGENTS.md) defines the cross-agent development contract.
+[`docs/agent-development.md`](docs/agent-development.md) describes reproducible
+setup, platform check profiles, Copilot integration, and human-reviewed PRs.
+
 ## Layers
 
 | Layer | Package | Boundary |
@@ -260,7 +266,8 @@ gradle -p ui/android "-PpluteusJniLibs=$jni_dir" :app:assembleDebug
 The Buck2 stage contains `arm64-v8a/libpluteus_jni.so`; there is no separate C++
 runtime or C ABI shared object to package. Gradle only requires this stage
 when building a variant's native libraries, not for IDE sync, `tasks`, or
-`clean`.
+`clean`. The APK can also contain Compose's arm64
+`libandroidx.graphics.path.so`, which is not part of the Buck2 stage.
 
 ## License
 

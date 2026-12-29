@@ -1,0 +1,23 @@
+name: Development tooling
+
+on:
+  pull_request:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Development tooling
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test development helpers
+        run: |
+          bash -n tools/dev/bootstrap-linux.sh
+          python3 -m unittest discover -s tools/dev -p 'test_*.py'
