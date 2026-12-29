@@ -34,6 +34,7 @@ namespace fs = std::filesystem;
 using pluteus::CatalogRepository;
 using pluteus::ErrorCode;
 using pluteus::ImageRole;
+using pluteus::MediaProblem;
 using pluteus::MediaType;
 
 namespace {
@@ -367,7 +368,7 @@ int test_read_only_open() {
     }
     {
         auto readonly = CatalogRepository::open_read_only(current);
-        CHECK(readonly.count() == 1);
+        CHECK(readonly.count() == 1 && readonly.check(false).empty());
         CHECK(error_of([&] {
                   readonly.add({0, MediaType::Book, "No write", "Author", 2025, "", ""});
               }) == ErrorCode::Io);
@@ -723,6 +724,7 @@ int test_images() {
     CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "restored.png") == cover);
     CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "photo.jpeg") == photo);
     CHECK(fs::is_regular_file(images[0].path) && fs::is_regular_file(images[1].path));
+    CHECK(repo.check(true).empty());
 
     // Removing a row keeps the file; removing an item cascades to its rows.
     CHECK(repo.remove_image(shared) && !repo.remove_image(shared));
@@ -743,6 +745,50 @@ int test_images() {
     return EXIT_SUCCESS;
 }
 
+int test_missing_and_damaged_media() {
+    TempDir dir;
+    write_file(dir.path / "cover.png", kPng);
+    write_file(dir.path / "photo.jpg", kJpg);
+    auto repo = CatalogRepository::open(dir.path / "library");
+    const auto item = repo.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+    const auto cover = repo.add_image(item, ImageRole::Cover, dir.path / "cover.png");
+    const auto photo = repo.add_image(item, ImageRole::Photo, dir.path / "photo.jpg");
+    const auto images = repo.images(item);
+
+    fs::remove(images[0].path);
+    write_file(images[1].path, "\xFF\xD8\xFF" "damaged");
+    auto problems = repo.check(false);
+    CHECK(problems.size() == 1 && problems[0].kind == MediaProblem::Kind::Missing &&
+          problems[0].image_id == cover && problems[0].item_id == item);
+    CHECK(fs::create_directory(images[0].path));
+    problems = repo.check(false);
+    CHECK(problems.size() == 1 && problems[0].kind == MediaProblem::Kind::Unreadable &&
+          problems[0].image_id == cover);
+    CHECK(error_of([&] { repo.add_image(item, ImageRole::Cover, dir.path / "cover.png"); }) ==
+          ErrorCode::Io);
+    CHECK(fs::is_directory(images[0].path));
+    fs::remove(images[0].path);
+    problems = repo.check(true);
+    CHECK(problems.size() == 2 && problems[1].kind == MediaProblem::Kind::Mismatch &&
+          problems[1].image_id == photo);
+    CHECK(repo.images(item).size() == 2);
+
+    // Importing the same content again restores the missing file and repairs the damaged one.
+    CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "cover.png") == cover);
+    CHECK(repo.add_image(item, ImageRole::Photo, dir.path / "photo.jpg") == photo);
+    CHECK(repo.check(true).empty() && repo.images(item).size() == 2);
+    CHECK(fs::file_size(images[1].path) == kJpg.size());
+#ifndef _WIN32
+    fs::permissions(images[0].path, fs::perms::none);
+    if (!std::ifstream(images[0].path)) {
+        problems = repo.check(false);
+        CHECK(problems.size() == 1 && problems[0].kind == MediaProblem::Kind::Unreadable &&
+              problems[0].image_id == cover);
+    }
+#endif
+    return EXIT_SUCCESS;
+}
+
 int test_large_image() {
     TempDir dir;
     std::string bytes = "\x89PNG\r\n\x1A\n";
@@ -760,7 +806,7 @@ int test_large_image() {
     std::ifstream copy(images[0].path, std::ios::binary);
     CHECK(copy);
     const std::string stored((std::istreambuf_iterator<char>(copy)), {});
-    CHECK(stored == bytes);
+    CHECK(stored == bytes && repo.check(true).empty());
     return EXIT_SUCCESS;
 }
 
@@ -787,10 +833,15 @@ int test_special_image_paths() {
 
     CHECK(fs::remove(path));
     fs::create_symlink(source, path);
+    for (const bool rehash : {false, true}) {
+        const auto problems = repo.check(rehash);
+        CHECK(problems.size() == 1 && problems[0].kind == MediaProblem::Kind::Unreadable);
+    }
     CHECK(repo.add_image(item, ImageRole::Cover, source) == id);
     CHECK(fs::is_regular_file(fs::symlink_status(path)));
     CHECK(fs::remove(source));
     CHECK(fs::is_regular_file(path));
+    CHECK(repo.check(true).empty());
     return EXIT_SUCCESS;
 }
 #endif
@@ -834,6 +885,31 @@ int test_remove_image_with_active_cursor() {
     return EXIT_SUCCESS;
 }
 
+int test_check_with_active_cursor() {
+    TempDir dir;
+    const auto source = dir.path / "cover.png";
+    write_file(source, kPng);
+    auto reader = CatalogRepository::open(dir.path / "library");
+    auto writer = CatalogRepository::open(reader.library_dir());
+    writer.add({0, MediaType::Book, "First", "Author", 2020, "", ""});
+
+    std::size_t expected = 0;
+    for (const bool summary : {false, true}) {
+        if (summary) {
+            CHECK(reader.summary_at(0).has_value());
+        } else {
+            CHECK(reader.item_at(0).has_value());
+        }
+        const auto item = writer.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+        writer.add_image(item, ImageRole::Cover, source);
+        CHECK(fs::remove(writer.images(item).at(0).path));
+        const auto problems = reader.check(false);
+        CHECK(problems.size() == ++expected);
+        CHECK(problems.back().item_id == item);
+    }
+    return EXIT_SUCCESS;
+}
+
 int test_invalid_image_path_metadata() {
     TempDir dir;
     write_file(dir.path / "cover.png", kPng);
@@ -855,6 +931,7 @@ int test_invalid_image_path_metadata() {
 
     auto repo = CatalogRepository::open(library);
     CHECK(error_of([&] { repo.images(1); }) == ErrorCode::Corrupt);
+    CHECK(error_of([&] { repo.check(false); }) == ErrorCode::Corrupt);
     return EXIT_SUCCESS;
 }
 
@@ -870,10 +947,12 @@ int main() {
                             test_version_committed_during_open,
                             test_symlink_parent_resolution, test_concurrent_first_open,
                             test_images, test_image_file_state_for_ancestors,
+                            test_missing_and_damaged_media,
 #ifndef _WIN32
                             test_special_image_paths,
 #endif
                             test_large_image, test_remove_image_with_active_cursor,
+                            test_check_with_active_cursor,
                             test_invalid_image_path_metadata}) {
         if (test() != EXIT_SUCCESS) {
             return EXIT_FAILURE;

@@ -1,7 +1,7 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -502,8 +502,8 @@ void test_invalid_arguments(const Executable& executable,
     expect_usage(executable, {"--library", missing_arg, "image", "add", "1", "-photo.jpg",
                               "--unknown"}, directory, "usage: image add ID FILE [--cover]");
     for (const auto* filename : {"", "--cover", "--cover=yes", "--help", "-h", "--library",
-                                 "--library=other", "--type", "--title=x", "-x",
-                                 "--unknown=value",
+                                 "--library=other", "--rehash", "--type", "--title=x",
+                                 "--rehahs", "-x", "--unknown=value",
                                  "/", "photos/", ".", "..", "photos/.", "photos/..",
 #ifdef _WIN32
                                  "C:", "photos\\", "photos\\..",
@@ -513,8 +513,35 @@ void test_invalid_arguments(const Executable& executable,
                      directory, "FILE must end in a filename other than '.' or '..' and must "
                                 "not start with '-'. Use './' before a dash-prefixed filename.");
     }
+    expect_usage(executable, {"--library", missing_arg, "check", "--unknown"}, directory);
     if (std::filesystem::exists(missing)) {
         throw std::runtime_error("malformed arguments created the missing library directory");
+    }
+
+    for (const bool directory_exists : {false, true}) {
+        if (directory_exists) {
+            std::filesystem::create_directory(missing);
+        }
+        const auto result = run_captured(executable, {"--library", missing_arg, "check"});
+        if (result.exit_code != 1 ||
+            result.error.find("requires an existing catalog.db and does not create one") ==
+                std::string::npos ||
+            std::filesystem::exists(missing) != directory_exists ||
+            std::filesystem::exists(missing / "catalog.db")) {
+            throw std::runtime_error("check did not handle a missing catalog: " + result.error);
+        }
+    }
+
+    std::filesystem::create_directory(missing / "catalog.db");
+    const auto blocked = run_captured(executable, {"--library", missing_arg, "list"});
+    if (blocked.exit_code != 1 ||
+        blocked.error.find("file or database I/O error") == std::string::npos ||
+        blocked.error.find("its database file is read-only") == std::string::npos ||
+        blocked.error.find("copy the entire library to a writable directory") ==
+            std::string::npos ||
+        blocked.error.find("'pluteus check' requires") != std::string::npos) {
+        throw std::runtime_error("writable open did not offer conditional recovery: " +
+                                 blocked.error);
     }
 
     const auto library = directory / "existing";
@@ -566,7 +593,7 @@ void test_remove(const Executable& executable, const std::filesystem::path& dire
     }
 }
 
-void insert_large_notes(const std::filesystem::path& library) {
+auto open_test_catalog(const std::filesystem::path& library) {
     const auto database = path_utf8(library / "catalog.db");
     sqlite3* raw_db = nullptr;
     if (sqlite3_open(database.c_str(), &raw_db) != SQLITE_OK) {
@@ -576,7 +603,109 @@ void insert_large_notes(const std::filesystem::path& library) {
         }
         throw std::runtime_error("could not open test catalog: " + message);
     }
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw_db, sqlite3_close);
+    return std::unique_ptr<sqlite3, decltype(&sqlite3_close)>(raw_db, sqlite3_close);
+}
+
+void test_check_version(const Executable& executable, const std::filesystem::path& directory) {
+    const auto library = directory / "check-version";
+    const auto library_arg = path_utf8(library);
+    const std::vector<std::string> list{"--library", library_arg, "list"};
+    const std::vector<std::string> check{"--library", library_arg, "check"};
+    expect_success(run_captured(executable, list), "", "create version fixture");
+    const auto change_schema = [&](const char* sql) {
+        const auto db = open_test_catalog(library);
+        if (sqlite3_exec(db.get(), sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
+            throw std::runtime_error(std::string("could not update version fixture: ") +
+                                     sqlite3_errmsg(db.get()));
+        }
+    };
+    const auto expect_version_error = [&](std::string_view guidance) {
+        const auto result = run_captured(executable, check);
+        if (result.exit_code != 1 || result.error.find(guidance) == std::string::npos) {
+            throw std::runtime_error("check did not explain the unsupported catalog version");
+        }
+    };
+    change_schema("DROP TABLE images; PRAGMA user_version = 1");
+    for (const auto* filename : {"photos/..", "--rehahs"}) {
+        expect_usage(executable, {"--library", library_arg, "image", "add", "1", filename},
+                     directory);
+    }
+    expect_version_error(
+        "close all older Pluteus processes using it before running 'pluteus --library DIR list' "
+        "with DIR set to the same library directory");
+    expect_success(run_captured(executable, list), "", "migrate older catalog");
+    expect_success(run_captured(executable, check), "All media files are present.",
+                   "check migrated catalog");
+    change_schema("PRAGMA user_version = 999");
+    expect_version_error("newer catalogs require a newer Pluteus");
+    const auto writable = run_captured(executable, list);
+    if (writable.exit_code != 1 ||
+        writable.error.find("created by a newer Pluteus") == std::string::npos ||
+        writable.error.find("--library DIR list") != std::string::npos) {
+        throw std::runtime_error("writable open did not explain the newer catalog version");
+    }
+}
+
+#ifdef __linux__
+void test_read_only_directory(const Executable& executable,
+                              const std::filesystem::path& directory) {
+    if (::geteuid() == 0) {
+        return; // Directory permissions do not restrict root.
+    }
+    const auto library = directory / "read-only-directory";
+    const auto library_arg = path_utf8(library);
+    expect_success(run_captured(executable, {"--library", library_arg, "list"}), "",
+                   "create read-only fixture");
+    const auto expect_journal_error = [&](std::string_view command, std::string_view label) {
+        std::filesystem::permissions(library, std::filesystem::perms::owner_write,
+                                     std::filesystem::perm_options::remove);
+        const auto result = run_captured(executable, {"--library", library_arg,
+                                                      std::string(command)});
+        std::filesystem::permissions(library, std::filesystem::perms::owner_write,
+                                     std::filesystem::perm_options::add);
+        if (result.exit_code != 1 ||
+            result.error.find("journal or WAL sidecar files") == std::string::npos ||
+            result.error.find("close all applications using the catalog") == std::string::npos) {
+            throw std::runtime_error("did not explain the SQLite " + std::string(label) +
+                                     " failure: " + result.error);
+        }
+    };
+    // The empty sidecars of a closed catalog may be missing from a copy, so a read-only
+    // open must recreate them.
+    for (const auto* suffix : {"-wal", "-shm"}) {
+        std::filesystem::remove(library / (std::string("catalog.db") + suffix));
+    }
+    expect_journal_error("check", "WAL");
+    {
+        const auto db = open_test_catalog(library);
+        if (sqlite3_exec(db.get(), "PRAGMA journal_mode = DELETE; DROP TABLE images; "
+                                   "PRAGMA user_version = 1",
+                         nullptr, nullptr, nullptr) != SQLITE_OK) {
+            throw std::runtime_error(std::string("could not create v1 fixture: ") +
+                                     sqlite3_errmsg(db.get()));
+        }
+    }
+    // Migrating a v1 catalog needs a rollback journal before WAL is enabled.
+    expect_journal_error("list", "rollback journal");
+
+    // Generic open failures from check still mention read-only storage recovery.
+    const auto catalog = library / "catalog.db";
+    std::filesystem::permissions(catalog, std::filesystem::perms::none);
+    const auto unreadable = run_captured(executable, {"--library", library_arg, "check"});
+    std::filesystem::permissions(catalog, std::filesystem::perms::owner_read |
+                                              std::filesystem::perms::owner_write);
+    if (unreadable.exit_code != 1 ||
+        unreadable.error.find("If the catalog exists on read-only storage") == std::string::npos ||
+        unreadable.error.find("close all applications using the catalog") == std::string::npos) {
+        throw std::runtime_error("check did not offer read-only storage guidance: " +
+                                 unreadable.error);
+    }
+}
+#endif
+
+#ifdef __linux__
+void insert_large_notes(const std::filesystem::path& library) {
+    const auto db = open_test_catalog(library);
     char* error = nullptr;
     if (sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, &error) != SQLITE_OK) {
         const std::string message = error ? error : sqlite3_errmsg(db.get());
@@ -613,7 +742,6 @@ void insert_large_notes(const std::filesystem::path& library) {
     }
 }
 
-#ifdef __linux__
 void test_large_notes(const Executable& executable, const std::string& library_arg,
                       const std::filesystem::path& library) {
     insert_large_notes(library);
@@ -688,18 +816,40 @@ void test_image_output(const Executable& executable, const std::filesystem::path
         expect_success(run({"image", "list", "2"}), expected, "image list");
         expect_success(run({"show", "2"}), "Images:\n" + expected, "image show");
     };
+    const auto expect_problem = [&](const Result& result, std::string_view kind) {
+        const auto expected = std::string(kind) + "\titem 2\timage 1\t" +
+                              path_utf8(stored_image) + "\n";
+        if (result.exit_code != 1 || !result.error.empty() ||
+            normalize_newlines(result.output).find(expected) == std::string::npos) {
+            throw std::runtime_error("media check did not report " + expected);
+        }
+    };
     expect_image("");
+    expect_success(run({"check", "--rehash"}), "All media files are present and intact.",
+                   "check intact cover");
+    if (!(std::ofstream(stored_image, std::ios::binary) << "damaged")) {
+        throw std::runtime_error("could not damage the stored image fixture");
+    }
+    expect_success(run({"check"}), "All media files are present.", "check without rehash");
+    expect_problem(run({"check", "--rehash"}), "damaged");
 
     if (!std::filesystem::remove(stored_image)) {
         throw std::runtime_error("could not remove the stored image fixture");
     }
     expect_image("\t[missing]");
+    expect_problem(run({"check"}), "missing");
 
     const auto shard = stored_image.parent_path();
     if (!std::filesystem::remove(shard) || !(std::ofstream(shard) << "obstruction")) {
         throw std::runtime_error("could not obstruct the managed shard");
     }
     expect_image("\t[unavailable]");
+    const auto blocked = run({"check"});
+    expect_problem(blocked, "unreadable");
+    expect_problem(run({"check", "--rehash"}), "unreadable");
+    if (blocked.output.find("move any obstruction") == std::string::npos) {
+        throw std::runtime_error("media check did not explain how to clear the obstruction");
+    }
     if (!std::filesystem::remove(shard)) {
         throw std::runtime_error("could not remove the shard obstruction");
     }
@@ -777,6 +927,10 @@ void test_cli(const Executable& executable) {
     test_invalid_arguments(executable, temporary.path);
     test_remove(executable, temporary.path);
     test_image_output(executable, temporary.path);
+    test_check_version(executable, temporary.path);
+#ifdef __linux__
+    test_read_only_directory(executable, temporary.path);
+#endif
 #if !defined(_WIN32)
     check_broken_pipe(executable, list);
 #endif
