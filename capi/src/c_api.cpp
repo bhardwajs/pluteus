@@ -19,6 +19,11 @@ struct ImageEntry {
     std::string path;
 };
 
+struct ProblemEntry {
+    pluteus::MediaProblem problem;
+    std::string path;
+};
+
 } // namespace
 
 // Caches back the borrowed strings in returned views; see the lifetime rule in c_api.h.
@@ -30,6 +35,7 @@ struct pluteus_repo {
         views.clear();
         summary_views.clear();
         images.clear();
+        problems.clear();
         repository.checkpoint_wal_if_needed();
     }
 
@@ -38,6 +44,7 @@ struct pluteus_repo {
     mutable std::map<uint64_t, pluteus::CatalogItem> views;
     mutable std::map<uint64_t, pluteus::CatalogItemSummary> summary_views;
     mutable std::map<uint64_t, std::vector<ImageEntry>> images;
+    std::vector<ProblemEntry> problems;
 };
 
 static_assert(static_cast<int32_t>(pluteus::MediaType::Book) == PLUTEUS_MEDIA_BOOK);
@@ -51,6 +58,12 @@ static_assert(static_cast<int32_t>(pluteus::ImageFileState::Missing) ==
               PLUTEUS_IMAGE_FILE_MISSING);
 static_assert(static_cast<int32_t>(pluteus::ImageFileState::Unavailable) ==
               PLUTEUS_IMAGE_FILE_UNAVAILABLE);
+static_assert(static_cast<int32_t>(pluteus::MediaProblem::Kind::Missing) ==
+              PLUTEUS_PROBLEM_MISSING);
+static_assert(static_cast<int32_t>(pluteus::MediaProblem::Kind::Mismatch) ==
+              PLUTEUS_PROBLEM_MISMATCH);
+static_assert(static_cast<int32_t>(pluteus::MediaProblem::Kind::Unreadable) ==
+              PLUTEUS_PROBLEM_UNREADABLE);
 
 namespace {
 
@@ -366,6 +379,37 @@ pluteus_status_t pluteus_image_remove(pluteus_repo_t* repo, uint64_t image_id) {
         repo->changed();
         return PLUTEUS_OK;
     });
+}
+
+pluteus_status_t pluteus_repo_check(pluteus_repo_t* repo, uint32_t flags,
+                                    uint64_t* out_problem_count) {
+    if (!repo || !out_problem_count || (flags & ~uint32_t{PLUTEUS_CHECK_REHASH}) != 0) {
+        return PLUTEUS_INVALID_ARGUMENT;
+    }
+    return guarded([&] {
+        std::vector<ProblemEntry> problems;
+        for (auto& problem : repo->repository.check((flags & PLUTEUS_CHECK_REHASH) != 0)) {
+            auto path = pluteus::path_to_utf8(problem.path);
+            problems.push_back({std::move(problem), std::move(path)});
+        }
+        repo->problems = std::move(problems);
+        *out_problem_count = repo->problems.size();
+        return PLUTEUS_OK;
+    });
+}
+
+pluteus_status_t pluteus_repo_problem_at(const pluteus_repo_t* repo, uint64_t index,
+                                         pluteus_problem_view_t* out_problem) {
+    if (!repo || !out_problem) {
+        return PLUTEUS_INVALID_ARGUMENT;
+    }
+    if (index >= repo->problems.size()) {
+        return PLUTEUS_OUT_OF_RANGE;
+    }
+    const auto& [problem, path] = repo->problems[index];
+    *out_problem = {problem.image_id, problem.item_id, static_cast<int32_t>(problem.kind),
+                    path.c_str()};
+    return PLUTEUS_OK;
 }
 
 } // extern "C"

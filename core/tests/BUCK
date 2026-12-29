@@ -1,6 +1,14 @@
 cxx_test(
     name = "repository_test",
     srcs = ["repository_test.cpp"],
+    preprocessor_flags = select({
+        "prelude//os/constraints:linux": ["-DPLUTEUS_TEST_WRAP_FDOPEN"],
+        "DEFAULT": [],
+    }),
+    linker_flags = select({
+        "prelude//os/constraints:linux": ["-Wl,--wrap=fdopen"],
+        "DEFAULT": [],
+    }),
     deps = [
         "//core:pluteus_core",
         "//third_party/sqlite:sqlite",

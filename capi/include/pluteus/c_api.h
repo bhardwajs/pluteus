@@ -47,6 +47,12 @@ typedef int32_t pluteus_status_t;
  * the image is not a readable regular file, or any of these is a symlink or reparse point. */
 #define PLUTEUS_IMAGE_FILE_UNAVAILABLE 2
 
+#define PLUTEUS_CHECK_REHASH 1
+
+#define PLUTEUS_PROBLEM_MISSING 0
+#define PLUTEUS_PROBLEM_MISMATCH 1
+#define PLUTEUS_PROBLEM_UNREADABLE 2
+
 typedef struct pluteus_item_view {
     uint64_t id;
     int32_t type;
@@ -78,13 +84,20 @@ typedef struct pluteus_image_view {
     const char* path;
 } pluteus_image_view_t;
 
+typedef struct pluteus_problem_view {
+    uint64_t image_id;
+    uint64_t item_id;
+    int32_t kind;
+    const char* path;
+} pluteus_problem_view_t;
+
 /* All strings and paths are UTF-8. A handle must not be used concurrently.
  *
  * Strings in returned views are borrowed. They stay valid until the next successful add,
  * update, remove, image add or image remove through the handle, or destruction of the
  * handle. Every successful image add counts, including one that returns an existing image
- * and leaves the catalog unchanged. Do not free them. On failure, output parameters are
- * unchanged.
+ * and leaves the catalog unchanged. Problem views also expire on the next successful
+ * pluteus_repo_check. Do not free them. On failure, output parameters are unchanged.
  *
  * The first item or image read after opening, or after a successful change through the
  * handle, starts a read snapshot. Later item and image reads share it, so changes made
@@ -148,6 +161,18 @@ PLUTEUS_API pluteus_status_t pluteus_image_at(const pluteus_repo_t* repo, uint64
                                              uint64_t index, pluteus_image_view_t* out_image);
 /* Removes the record only; the media file is kept. */
 PLUTEUS_API pluteus_status_t pluteus_image_remove(pluteus_repo_t* repo, uint64_t image_id);
+
+/* Verifies that every image record has its media file. Without flags, each file is only
+ * opened and its first byte read, so read errors later in the file are not detected. With
+ * PLUTEUS_CHECK_REHASH, each file is read completely and its contents hashed. Nothing is
+ * modified. */
+PLUTEUS_API pluteus_status_t pluteus_repo_check(pluteus_repo_t* repo, uint32_t flags,
+                                               uint64_t* out_problem_count);
+/* Reads cached results from the last successful check. Any successful change through the
+ * same handle (including a successful image add that reuses an existing image) discards
+ * the results. Run pluteus_repo_check again before resuming enumeration. */
+PLUTEUS_API pluteus_status_t pluteus_repo_problem_at(const pluteus_repo_t* repo, uint64_t index,
+                                                    pluteus_problem_view_t* out_problem);
 
 #ifdef __cplusplus
 }

@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <limits>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -416,6 +417,45 @@ bool CatalogRepository::remove_image(std::uint64_t image_id) {
 
 ImageFileState CatalogRepository::image_file_state(const ImageRecord& image) {
     return image.path.empty() ? ImageFileState::Missing : media::probe_file_state(image.path);
+}
+
+std::vector<MediaProblem> CatalogRepository::check(bool rehash) const {
+    std::vector<MediaProblem> problems;
+    if (impl_->media_root.empty()) {
+        return problems;
+    }
+    // An unfinished enumeration would pin an older read snapshot.
+    impl_->reset_cursors();
+    // A plain check only opens each file and reads its first byte; rehash reads it all.
+    // Rows that share content are checked once.
+    std::map<fs::path, std::optional<MediaProblem::Kind>> verdicts;
+    sql::Stmt stmt(impl_->db, "SELECT id, item_id, sha256, extension FROM images "
+                              "ORDER BY item_id, role, position, id");
+    while (stmt.step()) {
+        const auto sha256 = stmt.text(2);
+        const fs::path path = impl_->media_root / media::relative_path(sha256, stmt.text(3));
+        auto [it, inserted] = verdicts.try_emplace(path);
+        if (inserted) {
+            const auto state = media::probe_file_state(path);
+            if (state == ImageFileState::Missing) {
+                it->second = MediaProblem::Kind::Missing;
+            } else if (state == ImageFileState::Unavailable) {
+                it->second = MediaProblem::Kind::Unreadable;
+            } else if (rehash) {
+                const auto actual = media::hash_file(path);
+                if (!actual) {
+                    it->second = MediaProblem::Kind::Unreadable;
+                } else if (*actual != sha256) {
+                    it->second = MediaProblem::Kind::Mismatch;
+                }
+            }
+        }
+        if (it->second) {
+            problems.push_back({*it->second, static_cast<std::uint64_t>(stmt.int64(0)),
+                                static_cast<std::uint64_t>(stmt.int64(1)), path});
+        }
+    }
+    return problems;
 }
 
 const fs::path& CatalogRepository::library_dir() const noexcept {

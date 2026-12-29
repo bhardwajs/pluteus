@@ -193,12 +193,12 @@ static int test_in_memory(void) {
 static int test_library(const char* library, const char* source) {
     pluteus_repo_t* repo = NULL;
     pluteus_repo_t* readonly = NULL;
-    pluteus_repo_t* other = NULL;
     uint64_t id = 0;
     uint64_t image = 0;
     uint64_t count = 0;
     pluteus_item_view_t item = {0};
     pluteus_image_view_t view = {0};
+    pluteus_problem_view_t problem = {0};
     char media_path[kMediaPathCapacity * 4];
     char catalog_path[kCatalogPathCapacity];
 
@@ -260,13 +260,26 @@ static int test_library(const char* library, const char* source) {
                  "401326cb307d7998aeec563482b28743a05152934359f5ceb397ff42cb9122b6") == 0);
     CHECK(strlen(view.path) < sizeof media_path);
     strcpy(media_path, view.path);
+    CHECK(pluteus_repo_check(NULL, 0, &count) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_check(repo, 0, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_check(repo, 2, &count) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_check(repo, PLUTEUS_CHECK_REHASH, &count) == PLUTEUS_OK && count == 0);
 
-    /* A deleted library copy is reported missing, then restored by importing it again. */
+    /* A deleted library copy is reported, then restored by importing it again. */
     CHECK(remove_utf8(media_path) == 0);
     CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK &&
           view.file_state == PLUTEUS_IMAGE_FILE_MISSING);
+    CHECK(pluteus_repo_check(repo, 0, &count) == PLUTEUS_OK && count == 1);
+    CHECK(pluteus_repo_problem_at(NULL, 0, &problem) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_problem_at(repo, 0, NULL) == PLUTEUS_INVALID_ARGUMENT);
+    CHECK(pluteus_repo_problem_at(repo, 1, &problem) == PLUTEUS_OUT_OF_RANGE);
+    CHECK(pluteus_repo_problem_at(repo, 0, &problem) == PLUTEUS_OK);
+    CHECK(problem.image_id == image && problem.item_id == id &&
+          problem.kind == PLUTEUS_PROBLEM_MISSING && strcmp(problem.path, media_path) == 0);
     CHECK(pluteus_image_add_file(repo, id, PLUTEUS_IMAGE_PHOTO, source, &count) == PLUTEUS_OK &&
           count == image);
+    CHECK(pluteus_repo_problem_at(repo, 0, &problem) == PLUTEUS_OUT_OF_RANGE);
+    CHECK(pluteus_repo_check(repo, PLUTEUS_CHECK_REHASH, &count) == PLUTEUS_OK && count == 0);
     CHECK(pluteus_image_at(repo, id, 0, &view) == PLUTEUS_OK &&
           view.file_state == PLUTEUS_IMAGE_FILE_PRESENT);
 
@@ -301,15 +314,15 @@ static int test_library(const char* library, const char* source) {
           view.file_state == PLUTEUS_IMAGE_FILE_PRESENT);
     CHECK(pluteus_image_count(repo, id, &count) == PLUTEUS_OK && count == 1);
 
-    CHECK(pluteus_repo_open(library, &other) == PLUTEUS_OK);
-    CHECK(pluteus_repo_get(other, id, &item) == PLUTEUS_OK);
+    CHECK(pluteus_repo_open_read_only(library, &readonly) == PLUTEUS_OK);
+    CHECK(pluteus_repo_get(readonly, id, &item) == PLUTEUS_OK);
     CHECK(pluteus_image_remove(repo, image) == PLUTEUS_OK);
     CHECK(pluteus_image_remove(repo, image) == PLUTEUS_NOT_FOUND);
     CHECK(pluteus_image_count(repo, id, &count) == PLUTEUS_OK && count == 0);
     CHECK(pluteus_repo_remove(repo, id) == PLUTEUS_OK);
-    CHECK(pluteus_image_count(other, id, &count) == PLUTEUS_OK && count == 1);
-    CHECK(pluteus_image_at(other, id, 0, &view) == PLUTEUS_OK && view.id == image);
-    pluteus_repo_destroy(other);
+    CHECK(pluteus_image_count(readonly, id, &count) == PLUTEUS_OK && count == 1);
+    CHECK(pluteus_image_at(readonly, id, 0, &view) == PLUTEUS_OK && view.id == image);
+    pluteus_repo_destroy(readonly);
     pluteus_repo_destroy(repo);
     return EXIT_SUCCESS;
 }

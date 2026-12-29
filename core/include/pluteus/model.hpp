@@ -40,4 +40,13 @@ struct ImageRecord {
     std::filesystem::path path;
 };
 
+struct MediaProblem {
+    enum class Kind { Missing, Mismatch, Unreadable };
+
+    Kind kind;
+    std::uint64_t image_id;
+    std::uint64_t item_id;
+    std::filesystem::path path;
+};
+
 } // namespace pluteus

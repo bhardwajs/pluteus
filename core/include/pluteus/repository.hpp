@@ -81,6 +81,9 @@ public:
     // root, shard or file. Missing means a component is absent; unavailable means a
     // component was rejected or the file could not be read.
     static ImageFileState image_file_state(const ImageRecord& image);
+    // Without rehash, each file is opened and only its first byte is read. With rehash,
+    // each file is read completely and hashed.
+    std::vector<MediaProblem> check(bool rehash) const;
 
     // Absolute; empty for an in-memory repository.
     const std::filesystem::path& library_dir() const noexcept;

@@ -47,14 +47,27 @@ A catalog is a self-contained library folder:
   `catalog.db` and `media/`, together.
 - Removing an item or image deletes only database records. Media files stay in
   place; there is no cleanup of unreferenced files yet.
-- If a file in `media/` is deleted or damaged, its record stays. Image lists
-  flag missing or unavailable files. Re-importing the original repairs it; if a
-  directory occupies that path, move it first.
+- If a file in `media/` is deleted or damaged, its record stays. Image views
+  flag missing files. `pluteus check` is a quick probe: it opens each file and
+  reads only its first byte, so it reports missing or unreadable files but not
+  read errors later in a file. `--rehash` reads every file completely and also
+  detects content changes and later read errors. Re-importing the original repairs a
+  missing or damaged file. For unreadable files, move any obstruction out of
+  the managed path or correct its permissions before trying to re-import.
+- `check` opens an existing, current-version catalog read-only; it does not
+  create a library or apply schema migrations. To migrate an older catalog,
+  close all older Pluteus processes using it, then run `pluteus --library DIR list`
+  with `DIR` set to the same library directory you checked. SQLite may still
+  need to create rollback journal or WAL sidecar files. If an open fails because
+  the storage or `catalog.db` is read-only, close all applications using the
+  catalog and copy the whole library to a writable directory. Make sure the
+  copied `catalog.db` is writable before retrying.
 - The schema version is stored in `PRAGMA user_version` and is upgraded with
   migrations on open. Before opening a v1 catalog in v2 for the first time,
   close all v1 processes using that catalog. Using both versions on the same
   catalog during the upgrade is not supported. A catalog from a newer version
-  is refused with `PLUTEUS_UNSUPPORTED_VERSION`.
+  is refused with `PLUTEUS_UNSUPPORTED_VERSION`; the CLI then asks you to
+  upgrade Pluteus.
   Core accepts only the shipped catalog tables and indexes, and rejects other
   schema objects before enabling WAL.
 
@@ -109,7 +122,7 @@ the same LLVM release as Clang, plus `diff-cover`, then run
 
 ```sh
 buck2 run //cli:pluteus -- help
-buck2 test //core/tests:repository_test //capi/... //cli:output_test
+buck2 test //core:media_test //core/tests:repository_test //capi/... //cli:output_test
 buck2 build '//capi:pluteus_c[static]' '//capi:pluteus_c[shared]'
 ln -sf "$(buck2 bxl //tools/bxl/compdb.bxl:generate -- --targets //core:pluteus_core //capi:pluteus_c //cli:pluteus)" compile_commands.json
 ```
@@ -126,10 +139,16 @@ Views return non-null strings, using empty strings for omitted `external_id`
 and `notes`. Do not free these borrowed strings. They expire on the next
 successful change through the handle (add, update, remove, image add or remove)
 or on handle destruction. Every successful image add counts, even one that
-returns an existing image and leaves the catalog unchanged. The first item or
-image read starts a snapshot shared by count, lookup, enumeration and image
-lists. The next read after a successful change through that handle or after
-reopening starts a fresh snapshot that can see changes from other handles.
+returns an existing image and leaves the catalog unchanged. Problem views
+also expire on the next successful `pluteus_repo_check`. A successful change
+through the same handle discards all cached check results, not just the
+borrowed strings. Run `pluteus_repo_check` again before resuming problem
+enumeration.
+
+The first item or image read starts a snapshot shared by count, lookup,
+enumeration and image lists. The next read after a successful change
+through that handle or after reopening starts a fresh snapshot that can see
+changes from other handles.
 File-backed reads fetch items on demand, but an open read snapshot can delay
 WAL checkpoints. Writes release their own read snapshot
 before attempting a passive checkpoint; other readers can still delay

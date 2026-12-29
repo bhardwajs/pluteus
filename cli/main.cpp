@@ -43,6 +43,7 @@ Commands:
   image add ID FILE [--cover]           Copy an image into the library
   image list ID                         List an item's images
   image remove IMAGE_ID                 Remove an image record; the file is kept
+  check [--rehash]                      Report missing or unreadable media (also damaged with --rehash)
   help                                  Show this help
 
 The library is --library DIR, else $PLUTEUS_LIBRARY, else:
@@ -123,7 +124,10 @@ const char* describe(pluteus_status_t status) {
     case PLUTEUS_CORRUPT:
         return "the catalog database is damaged or is not a Pluteus catalog";
     case PLUTEUS_UNSUPPORTED_VERSION:
-        return "the catalog was written by a newer version of Pluteus";
+        return "unsupported catalog version: newer catalogs require a newer Pluteus; "
+               "to migrate an older catalog, close all older Pluteus processes using it "
+               "before running 'pluteus --library DIR list' with DIR set to the same "
+               "library directory";
     case PLUTEUS_UNSUPPORTED_FORMAT:
         return "not a JPEG, PNG, GIF, WebP or BMP image";
     case PLUTEUS_JOURNAL_UNAVAILABLE:
@@ -223,13 +227,35 @@ std::optional<int32_t> parse_type(std::string_view text) {
     return std::nullopt;
 }
 
-int with_library(const std::optional<std::string>& library_override, auto&& operation) {
+int with_library(const std::optional<std::string>& library_override, auto&& operation,
+                 bool read_only = false) {
     const auto library = library_override ? library_override : default_library();
     if (!library || library->empty()) {
         return usage("cannot find a library folder; pass --library DIR");
     }
     pluteus_repo_t* raw_repo = nullptr;
-    if (!check(pluteus_repo_open(library->c_str(), &raw_repo), "open library " + *library)) {
+    const auto status = read_only ? pluteus_repo_open_read_only(library->c_str(), &raw_repo)
+                                  : pluteus_repo_open(library->c_str(), &raw_repo);
+    if (status == PLUTEUS_UNSUPPORTED_VERSION && !read_only) {
+        // Writable opens migrate older catalogs, so only a newer catalog is refused here.
+        write_output(std::cerr, "pluteus: open library ", *library,
+                     ": the catalog was created by a newer Pluteus; upgrade Pluteus to open "
+                     "it\n");
+        return kFailure;
+    }
+    if (status == PLUTEUS_IO_ERROR) {
+        write_output(std::cerr, "pluteus: open library ", *library, ": ", describe(status), ". ",
+                     read_only ? "'pluteus check' requires an existing catalog.db and does not "
+                                 "create one. "
+                               : "",
+                     "If the catalog exists on read-only storage or its database file is "
+                     "read-only, SQLite may be unable to write the database or create its "
+                     "journal or WAL sidecar files: close all applications using the catalog "
+                     "and copy the entire library to a writable directory. Make sure the copied "
+                     "catalog.db is writable before retrying.\n");
+        return kFailure;
+    }
+    if (!check(status, "open library " + *library)) {
         return kFailure;
     }
     const Repo repo(raw_repo, pluteus_repo_destroy);
@@ -405,6 +431,43 @@ int image_command(pluteus_repo_t* repo, Args args, std::uint64_t id) {
     return kFailure;
 }
 
+int check_media(pluteus_repo_t* repo, bool rehash) {
+    uint64_t count = 0;
+    if (!check(pluteus_repo_check(repo, rehash ? PLUTEUS_CHECK_REHASH : 0, &count),
+               "check media")) {
+        return kFailure;
+    }
+    bool needs_path_fix = false;
+    bool needs_reimport = false;
+    for (uint64_t index = 0; index < count && std::cout; ++index) {
+        pluteus_problem_view_t problem{};
+        if (!check(pluteus_repo_problem_at(repo, index, &problem), "read problem")) {
+            return kFailure;
+        }
+        const char* kind = problem.kind == PLUTEUS_PROBLEM_MISSING    ? "missing"
+                           : problem.kind == PLUTEUS_PROBLEM_MISMATCH ? "damaged"
+                                                                      : "unreadable";
+        write_output(std::cout, kind, "\titem ", problem.item_id, "\timage ", problem.image_id,
+                     '\t', problem.path, '\n');
+        needs_path_fix |= problem.kind == PLUTEUS_PROBLEM_UNREADABLE;
+        needs_reimport |= problem.kind != PLUTEUS_PROBLEM_UNREADABLE;
+    }
+    if (count == 0) {
+        write_output(std::cout, "All media files are present", rehash ? " and intact" : "", ".\n");
+        return EXIT_SUCCESS;
+    }
+    write_output(std::cout, count, " problem(s).\n");
+    if (needs_path_fix) {
+        write_output(std::cout, "For unreadable media, move any obstruction out of the managed "
+                                "path or correct its permissions before trying to re-import.\n");
+    }
+    if (needs_reimport) {
+        write_output(std::cout, "For missing or damaged media, re-import the original image "
+                                "with 'image add' to restore it.\n");
+    }
+    return kFailure;
+}
+
 int run(const std::optional<std::string>& library, Args args) {
     const std::string_view command = args.empty() ? "list" : args[0];
     if (command == "list") {
@@ -456,6 +519,15 @@ int run(const std::optional<std::string>& library, Args args) {
         return with_library(library, [&](pluteus_repo_t* repo) {
             return image_command(repo, args, *id);
         });
+    }
+    if (command == "check") {
+        const bool rehash = args.size() == 2 && std::string_view(args[1]) == "--rehash";
+        if (args.size() > 2 || (args.size() == 2 && !rehash)) {
+            return usage("usage: check [--rehash]");
+        }
+        return with_library(library, [&](pluteus_repo_t* repo) {
+            return check_media(repo, rehash);
+        }, true);
     }
     return usage("unknown command: " + std::string(command));
 }
