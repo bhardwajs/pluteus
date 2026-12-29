@@ -47,8 +47,9 @@ A catalog is a self-contained library folder:
   `catalog.db` and `media/`, together.
 - Removing an item or image deletes only database records. Media files stay in
   place; there is no cleanup of unreferenced files yet.
-- If a file in `media/` is deleted or damaged, its record stays. Re-importing
-  the original repairs it; if a directory occupies that path, move it first.
+- If a file in `media/` is deleted or damaged, its record stays. Image lists
+  flag missing or unavailable files. Re-importing the original repairs it; if a
+  directory occupies that path, move it first.
 - The schema version is stored in `PRAGMA user_version` and is upgraded with
   migrations on open. Before opening a v1 catalog in v2 for the first time,
   close all v1 processes using that catalog. Using both versions on the same
@@ -62,8 +63,12 @@ platform default. On Linux it uses `$XDG_DATA_HOME/pluteus` if
 `XDG_DATA_HOME` is absolute, or `$HOME/.local/share/pluteus` otherwise. On
 Windows it uses `%LOCALAPPDATA%\pluteus`. Help and usage errors do not open or
 create a library. For `add`, use `--option=VALUE` for literal values that look
-like a recognized option or help flag (for example, `--title=--help`). The Qt, Android and WinUI
-front ends still use the in-memory catalog from `pluteus_repo_create`.
+like a recognized option or help flag (for example, `--title=--help`). An
+`image add` path cannot start with `-`; prefix a literal filename such as
+`--cover` with `./` (for example, `./--cover`). Image paths must end in a
+filename, not a trailing separator, `.` or `..`.
+The Qt, Android and WinUI front ends still use the in-memory catalog from
+`pluteus_repo_create`.
 
 ## Linux development checks
 

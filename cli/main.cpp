@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -37,8 +38,11 @@ Commands:
   add --type book|cd|dvd --title TITLE --creator NAME
       [--year YEAR] [--external-id ID] [--notes TEXT]
       Use --option=VALUE when VALUE starts with an option name.
-  show ID                               Show an item
-  remove ID                             Remove an item
+  show ID                               Show an item and its images
+  remove ID                             Remove an item; its media files are kept
+  image add ID FILE [--cover]           Copy an image into the library
+  image list ID                         List an item's images
+  image remove IMAGE_ID                 Remove an image record; the file is kept
   help                                  Show this help
 
 The library is --library DIR, else $PLUTEUS_LIBRARY, else:
@@ -120,6 +124,8 @@ const char* describe(pluteus_status_t status) {
         return "the catalog database is damaged or is not a Pluteus catalog";
     case PLUTEUS_UNSUPPORTED_VERSION:
         return "the catalog was written by a newer version of Pluteus";
+    case PLUTEUS_UNSUPPORTED_FORMAT:
+        return "not a JPEG, PNG, GIF, WebP or BMP image";
     default:
         return "internal error";
     }
@@ -243,6 +249,15 @@ bool is_global_option(std::string_view name) {
     return name == "--library" || name == "--help" || name == "-h";
 }
 
+bool is_image_filename(std::string_view argument) {
+    if (argument.starts_with('-')) {
+        return false;
+    }
+    const auto filename =
+        std::filesystem::path(std::u8string(argument.begin(), argument.end())).filename();
+    return !filename.empty() && filename != "." && filename != "..";
+}
+
 bool is_add_value_option(std::string_view argument) {
     const auto name = option_name(argument);
     return is_add_option(name) || is_global_option(name);
@@ -321,6 +336,30 @@ int add_item(const std::optional<std::string>& library, Args args) {
     });
 }
 
+int list_images(pluteus_repo_t* repo, uint64_t item_id) {
+    uint64_t count = 0;
+    if (!check(pluteus_image_count(repo, item_id, &count), "count images")) {
+        return kFailure;
+    }
+    if (count == 0) {
+        write_output(std::cout, "No images.\n");
+    }
+    for (uint64_t index = 0; index < count && std::cout; ++index) {
+        pluteus_image_view_t image{};
+        if (!check(pluteus_image_at(repo, item_id, index, &image), "read image")) {
+            return kFailure;
+        }
+        write_output(std::cout, image.id, '\t',
+                     image.role == PLUTEUS_IMAGE_COVER ? "cover" : "photo",
+                     '\t', image.bytes, " bytes\t", image.path,
+                     image.file_state == PLUTEUS_IMAGE_FILE_MISSING       ? "\t[missing]"
+                     : image.file_state == PLUTEUS_IMAGE_FILE_UNAVAILABLE ? "\t[unavailable]"
+                                                                          : "",
+                     '\n');
+    }
+    return EXIT_SUCCESS;
+}
+
 int show_item(pluteus_repo_t* repo, uint64_t id) {
     pluteus_item_view_t item{};
     if (!check(pluteus_repo_get(repo, id, &item), "item " + std::to_string(id))) {
@@ -329,8 +368,37 @@ int show_item(pluteus_repo_t* repo, uint64_t id) {
     write_output(std::cout, "ID:          ", item.id, "\nType:        ", type_name(item.type),
                  "\nTitle:       ", item.title, "\nCreator:     ", item.creator,
                  "\nYear:        ", item.release_year, "\nExternal ID: ", item.external_id,
-                 "\nNotes:       ", item.notes, '\n');
-    return EXIT_SUCCESS;
+                 "\nNotes:       ", item.notes, "\nImages:\n");
+    return list_images(repo, id);
+}
+
+int image_command(pluteus_repo_t* repo, Args args, std::uint64_t id) {
+    const std::string_view action = args.size() > 1 ? args[1] : "";
+    if (action == "add") {
+        const bool cover = args.size() == 5 && std::string_view(args[4]) == "--cover";
+        uint64_t image_id = 0;
+        const auto status = pluteus_image_add_file(
+            repo, id, cover ? PLUTEUS_IMAGE_COVER : PLUTEUS_IMAGE_PHOTO, args[3], &image_id);
+        if (!check(status, status == PLUTEUS_NOT_FOUND ? "item " + std::to_string(id)
+                                                       : std::string("add image ") + args[3])) {
+            return kFailure;
+        }
+        write_output(std::cout, "Added image ", image_id, ".\n");
+        return EXIT_SUCCESS;
+    }
+    if (action == "list") {
+        pluteus_item_view_t item{};
+        if (!check(pluteus_repo_get(repo, id, &item), "item " + std::to_string(id))) {
+            return kFailure;
+        }
+        return list_images(repo, id);
+    }
+    if (action == "remove") {
+        return check(pluteus_image_remove(repo, id), "image " + std::to_string(id))
+                   ? EXIT_SUCCESS
+                   : kFailure;
+    }
+    return kFailure;
 }
 
 int run(const std::optional<std::string>& library, Args args) {
@@ -356,6 +424,33 @@ int run(const std::optional<std::string>& library, Args args) {
             return check(pluteus_repo_remove(repo, *id), "item " + std::to_string(*id))
                        ? EXIT_SUCCESS
                        : kFailure;
+        });
+    }
+    if (command == "image") {
+        constexpr std::string_view image_usage =
+            "usage: image add ID FILE [--cover], image list ID, or image remove IMAGE_ID";
+        if (args.size() < 3) {
+            return usage(image_usage);
+        }
+        const std::string_view action = args[1];
+        const auto id = parse_number<uint64_t>(args[2]);
+        if (!id || *id == 0 || *id > std::numeric_limits<int64_t>::max()) {
+            return usage(action == "remove" ? "image remove requires a valid IMAGE_ID"
+                                            : "image command requires a valid item ID");
+        }
+        if ((action == "add" && args.size() != 4 &&
+             !(args.size() == 5 && std::string_view(args[4]) == "--cover")) ||
+            (action == "list" && args.size() != 3) ||
+            (action == "remove" && args.size() != 3) ||
+            (action != "add" && action != "list" && action != "remove")) {
+            return usage(image_usage);
+        }
+        if (action == "add" && !is_image_filename(args[3])) {
+            return usage("FILE must end in a filename other than '.' or '..' and must not "
+                         "start with '-'. Use './' before a dash-prefixed filename.");
+        }
+        return with_library(library, [&](pluteus_repo_t* repo) {
+            return image_command(repo, args, *id);
         });
     }
     return usage("unknown command: " + std::string(command));

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <initializer_list>
 #include <memory>
@@ -457,10 +458,13 @@ void test_library_selection(const Executable& executable, const std::filesystem:
 }
 
 void expect_usage(const Executable& executable, const std::vector<std::string>& arguments,
-                  const std::filesystem::path& directory) {
+                  const std::filesystem::path& directory, std::string_view guidance = {}) {
     const auto result = run_captured(executable, arguments, false, directory);
     if (result.exit_code != 2) {
         throw std::runtime_error("invalid CLI arguments did not return usage status 2");
+    }
+    if (result.error.find(guidance) == std::string::npos) {
+        throw std::runtime_error("usage error did not include expected guidance: " + result.error);
     }
 }
 
@@ -489,8 +493,28 @@ void test_invalid_arguments(const Executable& executable,
                               "--creator", "--creator", "Artist"}, directory);
     expect_usage(executable, {"--library", missing_arg, "add", "--type", "book", "--title",
                               "--help", "--creator", "Artist"}, directory);
+    expect_usage(executable, {"--library", missing_arg, "image", "remove"}, directory,
+                 "image remove IMAGE_ID");
+    expect_usage(executable, {"--library", missing_arg, "image", "remove", "1", "extra"},
+                 directory, "image remove IMAGE_ID");
+    expect_usage(executable, {"--library", missing_arg, "image", "remove", "not-an-id"},
+                 directory, "image remove requires a valid IMAGE_ID");
+    expect_usage(executable, {"--library", missing_arg, "image", "add", "1", "-photo.jpg",
+                              "--unknown"}, directory, "usage: image add ID FILE [--cover]");
+    for (const auto* filename : {"", "--cover", "--cover=yes", "--help", "-h", "--library",
+                                 "--library=other", "--type", "--title=x", "-x",
+                                 "--unknown=value",
+                                 "/", "photos/", ".", "..", "photos/.", "photos/..",
+#ifdef _WIN32
+                                 "C:", "photos\\", "photos\\..",
+#endif
+         }) {
+        expect_usage(executable, {"--library", missing_arg, "image", "add", "1", filename},
+                     directory, "FILE must end in a filename other than '.' or '..' and must "
+                                "not start with '-'. Use './' before a dash-prefixed filename.");
+    }
     if (std::filesystem::exists(missing)) {
-        throw std::runtime_error("malformed add created the missing library directory");
+        throw std::runtime_error("malformed arguments created the missing library directory");
     }
 
     const auto library = directory / "existing";
@@ -615,6 +639,118 @@ void test_large_notes(const Executable& executable, const std::string& library_a
 }
 #endif
 
+void test_image_output(const Executable& executable, const std::filesystem::path& directory) {
+    const auto library = directory / std::filesystem::path(u8"images-\u03A9");
+    const auto library_arg = path_utf8(library);
+    const auto run = [&](std::initializer_list<std::string> command) {
+        std::vector<std::string> args{"--library", library_arg};
+        args.insert(args.end(), command);
+        return run_captured(executable, args, false, directory);
+    };
+    expect_success(run({"add", "--type=book", "--title=First", "--creator=Author"}),
+                   "Added item 1.", "add first item");
+    expect_success(run({"add", "--type=book", "--title=With image", "--creator=Author"}),
+                   "Added item 2.", "add item for image");
+    const auto source = std::filesystem::path(u8"./--cover-\u03A9");
+    const auto source_arg = path_utf8(source);
+    constexpr char png[] = "\x89PNG\r\n\x1a\ncover";
+    {
+        std::ofstream file(directory / source, std::ios::binary);
+        file.write(png, sizeof(png) - 1);
+        file.close();
+        if (!file) {
+            throw std::runtime_error("could not write PNG fixture");
+        }
+    }
+
+    const auto unknown_item = run({"image", "add", "42", source_arg});
+    if (unknown_item.exit_code != 1 || !unknown_item.output.empty() ||
+        unknown_item.error.find("item 42: not found") == std::string::npos) {
+        throw std::runtime_error("image add did not report the unknown item");
+    }
+    expect_success(run({"image", "add", "2", source_arg, "--cover"}), "Added image 1.",
+                   "add cover from a Unicode filename");
+    const auto media = library / "media";
+    std::filesystem::path stored_image;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(media)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".png") {
+            stored_image = entry.path();
+            break;
+        }
+    }
+    if (stored_image.empty()) {
+        throw std::runtime_error("could not find the stored image fixture");
+    }
+    const auto row = "1\tcover\t" + std::to_string(sizeof(png) - 1) + " bytes\t" +
+                     path_utf8(stored_image);
+    const auto expect_image = [&](std::string_view marker) {
+        const auto expected = row + std::string(marker) + "\n";
+        expect_success(run({"image", "list", "2"}), expected, "image list");
+        expect_success(run({"show", "2"}), "Images:\n" + expected, "image show");
+    };
+    expect_image("");
+
+    if (!std::filesystem::remove(stored_image)) {
+        throw std::runtime_error("could not remove the stored image fixture");
+    }
+    expect_image("\t[missing]");
+
+    const auto shard = stored_image.parent_path();
+    if (!std::filesystem::remove(shard) || !(std::ofstream(shard) << "obstruction")) {
+        throw std::runtime_error("could not obstruct the managed shard");
+    }
+    expect_image("\t[unavailable]");
+    if (!std::filesystem::remove(shard)) {
+        throw std::runtime_error("could not remove the shard obstruction");
+    }
+    expect_success(run({"image", "add", "2", source_arg}), "Added image 1.", "restore cover");
+
+    const auto photo_source = directory / "photo.jpg";
+    constexpr char jpg[] = "\xFF\xD8\xFFphoto";
+    {
+        std::ofstream file(photo_source, std::ios::binary);
+        file.write(jpg, sizeof(jpg) - 1);
+        file.close();
+        if (!file) {
+            throw std::runtime_error("could not write JPEG fixture");
+        }
+    }
+    expect_success(run({"image", "add", "2", path_utf8(photo_source)}), "Added image 2.",
+                   "add photo without --cover");
+    std::filesystem::path stored_photo;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(media)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".jpg") {
+            stored_photo = entry.path();
+            break;
+        }
+    }
+    if (stored_photo.empty()) {
+        throw std::runtime_error("could not find the stored photo fixture");
+    }
+    const auto photo_row = "2\tphoto\t" + std::to_string(sizeof(jpg) - 1) + " bytes\t" +
+                           path_utf8(stored_photo);
+    const auto both_rows = row + "\n" + photo_row + "\n";
+    expect_success(run({"image", "list", "2"}), both_rows, "list cover and default photo");
+    expect_success(run({"show", "2"}), "Images:\n" + both_rows,
+                   "show cover and default photo");
+    expect_success(run({"image", "remove", "2"}), "", "remove photo by image ID");
+    expect_success(run({"image", "list", "2"}), row + "\n", "preserve cover after photo removal");
+    if (!std::filesystem::is_regular_file(stored_photo)) {
+        throw std::runtime_error("image remove deleted the managed photo");
+    }
+    expect_success(run({"image", "remove", "1"}), "", "remove image by image ID");
+    expect_success(run({"show", "2"}), "With image", "item survives image removal");
+    expect_success(run({"image", "list", "2"}), "No images.", "list after image removal");
+    if (!std::filesystem::is_regular_file(stored_image)) {
+        throw std::runtime_error("image remove deleted the managed copy");
+    }
+    const auto removed = run({"image", "remove", "1"});
+    if (removed.exit_code != 1 || !removed.output.empty() ||
+        removed.error.find("image 1: not found") == std::string::npos) {
+        throw std::runtime_error("image remove did not report the removed image");
+    }
+}
+
 void test_cli(const Executable& executable) {
     TemporaryDirectory temporary;
     const auto library = temporary.path / std::filesystem::path(u8"catalog-\u03A9");
@@ -640,6 +776,7 @@ void test_cli(const Executable& executable) {
     test_library_selection(executable, temporary.path);
     test_invalid_arguments(executable, temporary.path);
     test_remove(executable, temporary.path);
+    test_image_output(executable, temporary.path);
 #if !defined(_WIN32)
     check_broken_pipe(executable, list);
 #endif
