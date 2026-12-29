@@ -73,6 +73,8 @@ pluteus_status_t status_of(pluteus::ErrorCode code) {
         return PLUTEUS_UNSUPPORTED_VERSION;
     case pluteus::ErrorCode::UnsupportedFormat:
         return PLUTEUS_UNSUPPORTED_FORMAT;
+    case pluteus::ErrorCode::JournalUnavailable:
+        return PLUTEUS_JOURNAL_UNAVAILABLE;
     case pluteus::ErrorCode::Internal:
         break;
     }
@@ -148,6 +150,16 @@ pluteus_status_t pluteus_repo_open(const char* library_dir, pluteus_repo_t** out
         using pluteus::CatalogRepository;
         return CatalogRepository::open(path_from_utf8(library_dir),
                                        CatalogRepository::WalCheckpoint::AfterWrite);
+    });
+}
+
+pluteus_status_t pluteus_repo_open_read_only(const char* library_dir,
+                                             pluteus_repo_t** out_repo) {
+    if (!library_dir || !*library_dir) {
+        return PLUTEUS_INVALID_ARGUMENT;
+    }
+    return open_with(out_repo, [&] {
+        return pluteus::CatalogRepository::open_read_only(path_from_utf8(library_dir));
     });
 }
 

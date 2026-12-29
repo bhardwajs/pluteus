@@ -154,7 +154,8 @@ void validate(const CatalogItem& item) {
 } // namespace
 
 struct CatalogRepository::Impl {
-    explicit Impl(const char* db_path) : db(db_path) {}
+    explicit Impl(const char* db_path, sql::Db::Access access = sql::Db::Access::ReadWrite)
+        : access(access), db(db_path, access) {}
 
     void reset_cursors() {
         // Finish both queries before writing so an active read snapshot does not
@@ -165,6 +166,7 @@ struct CatalogRepository::Impl {
 
     fs::path library_dir;
     fs::path media_root;
+    const sql::Db::Access access;
     sql::Db db;
     OrderedCursor items;
     OrderedCursor summaries;
@@ -234,6 +236,24 @@ CatalogRepository CatalogRepository::open(const fs::path& library_dir, WalCheckp
     if (checkpoint == WalCheckpoint::AfterWrite) {
         impl->db.defer_wal_checkpoint();
     }
+    return CatalogRepository(std::move(impl));
+}
+
+CatalogRepository CatalogRepository::open_read_only(const fs::path& library_dir) {
+    if (library_dir.empty()) {
+        throw Error(ErrorCode::InvalidArgument, "library directory is empty");
+    }
+    const fs::path root = fs::absolute(library_dir);
+    auto impl = std::make_unique<Impl>(path_to_utf8(root / "catalog.db").c_str(),
+                                       sql::Db::Access::ReadOnly);
+    impl->library_dir = root;
+    impl->media_root = root / "media";
+    set_lock_timeout(impl->db);
+    impl->db.exec("PRAGMA foreign_keys = ON");
+    // Read the version and schema in the same snapshot if another opener migrates it.
+    impl->db.exec("BEGIN");
+    sql::validate_existing(impl->db);
+    impl->db.exec("COMMIT");
     return CatalogRepository(std::move(impl));
 }
 
@@ -321,6 +341,9 @@ std::uint64_t CatalogRepository::add_image(std::uint64_t item_id, ImageRole role
                                            const fs::path& source) {
     if (impl_->media_root.empty()) {
         throw Error(ErrorCode::InvalidArgument, "an in-memory catalog cannot store images");
+    }
+    if (impl_->access == sql::Db::Access::ReadOnly) {
+        throw Error(ErrorCode::Io, "cannot import an image into a read-only catalog");
     }
     if (role != ImageRole::Cover && role != ImageRole::Photo) {
         throw Error(ErrorCode::InvalidArgument, "unknown image role");

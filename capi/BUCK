@@ -35,7 +35,8 @@ cxx_test(
     name = "c_api_test",
     srcs = ["tests/c_api_test.c"],
     link_style = "static",
-    deps = [":pluteus_c"],
+    preprocessor_flags = ["-DPLUTEUS_CAPI_STATIC_TEST"],
+    deps = [":pluteus_c", "//third_party/sqlite:sqlite"],
 )
 
 cxx_test(

@@ -43,5 +43,6 @@ cxx_library(
         "//cli:output_test",
         "//core:",
         "//core/tests:",
+        "//capi:",
     ],
 )

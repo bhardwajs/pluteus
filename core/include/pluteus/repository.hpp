@@ -36,6 +36,9 @@ public:
     enum class WalCheckpoint { Automatic, AfterWrite };
     static CatalogRepository open(const std::filesystem::path& library_dir,
                                   WalCheckpoint checkpoint = WalCheckpoint::Automatic);
+    // Opens and validates a current catalog without creating or migrating it.
+    // Importing images on this handle fails without touching the media tree.
+    static CatalogRepository open_read_only(const std::filesystem::path& library_dir);
     static CatalogRepository in_memory();
 
     CatalogRepository(CatalogRepository&&) noexcept;

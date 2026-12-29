@@ -126,6 +126,10 @@ const char* describe(pluteus_status_t status) {
         return "the catalog was written by a newer version of Pluteus";
     case PLUTEUS_UNSUPPORTED_FORMAT:
         return "not a JPEG, PNG, GIF, WebP or BMP image";
+    case PLUTEUS_JOURNAL_UNAVAILABLE:
+        return "SQLite cannot create the catalog's journal or WAL sidecar files; use a "
+               "writable library directory or close all applications using the catalog and "
+               "copy the entire library to a writable directory";
     default:
         return "internal error";
     }

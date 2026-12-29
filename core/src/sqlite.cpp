@@ -12,6 +12,9 @@ namespace pluteus::sql {
 namespace {
 
 ErrorCode classify(int rc) {
+    if (rc == SQLITE_READONLY_DIRECTORY || rc == SQLITE_READONLY_CANTINIT) {
+        return ErrorCode::JournalUnavailable;
+    }
     switch (rc & 0xff) {
     case SQLITE_CORRUPT:
     case SQLITE_NOTADB:
