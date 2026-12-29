@@ -3,6 +3,7 @@
 
 #include <sqlite3.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -19,6 +20,9 @@
 
 #ifndef _WIN32
 #include <sys/stat.h>
+#endif
+#ifdef PLUTEUS_TEST_WRAP_FDOPEN
+#include <unistd.h>
 #endif
 
 #define CHECK(condition)                                                        \
@@ -43,6 +47,15 @@ constexpr std::string_view kPng = "\x89PNG\r\n\x1A\ncover";
 constexpr std::string_view kPngSha = "401326cb307d7998aeec563482b28743a05152934359f5ceb397ff42cb9122b6";
 constexpr std::string_view kJpg = "\xFF\xD8\xFFphoto";
 constexpr std::string_view kJpgSha = "923baf0055bf842000531f4ea36e4b392605926b92b79c2fd1d9967f5b6283fc";
+
+#ifdef PLUTEUS_TEST_WRAP_FDOPEN
+const struct stat* fail_reads_for = nullptr;
+
+struct ReadFailure {
+    int fd;
+    bool read_prefix = false;
+};
+#endif
 
 struct TempDir {
     TempDir() : TempDir(fs::temp_directory_path(), [random = std::random_device{}]() mutable {
@@ -810,6 +823,30 @@ int test_large_image() {
     return EXIT_SUCCESS;
 }
 
+#ifdef PLUTEUS_TEST_WRAP_FDOPEN
+int test_media_read_error_after_probe() {
+    TempDir dir;
+    const auto source = dir.path / "cover.png";
+    write_file(source, kPng);
+    auto repo = CatalogRepository::open(dir.path / "library");
+    const auto item = repo.add({0, MediaType::Book, "Book", "Author", 2020, "", ""});
+    const auto image = repo.add_image(item, ImageRole::Cover, source);
+    const auto path = repo.images(item).at(0).path;
+    struct stat identity {};
+    CHECK(::stat(path.c_str(), &identity) == 0);
+
+    struct ScopedReadFailure {
+        explicit ScopedReadFailure(const struct stat& identity) { fail_reads_for = &identity; }
+        ~ScopedReadFailure() { fail_reads_for = nullptr; }
+    } failure(identity);
+    CHECK(repo.check(false).empty());
+    const auto problems = repo.check(true);
+    CHECK(problems.size() == 1 && problems[0].kind == MediaProblem::Kind::Unreadable &&
+          problems[0].item_id == item && problems[0].image_id == image && problems[0].path == path);
+    return EXIT_SUCCESS;
+}
+#endif
+
 #ifndef _WIN32
 int test_special_image_paths() {
     TempDir dir;
@@ -937,6 +974,44 @@ int test_invalid_image_path_metadata() {
 
 } // namespace
 
+#ifdef PLUTEUS_TEST_WRAP_FDOPEN
+extern "C" std::FILE* __real_fdopen(int fd, const char* mode);
+
+extern "C" std::FILE* __wrap_fdopen(int fd, const char* mode) {
+    struct stat identity {};
+    if (!fail_reads_for || ::fstat(fd, &identity) != 0 ||
+        identity.st_dev != fail_reads_for->st_dev || identity.st_ino != fail_reads_for->st_ino) {
+        return __real_fdopen(fd, mode);
+    }
+
+    auto failure = std::unique_ptr<ReadFailure>(new (std::nothrow) ReadFailure{fd});
+    if (!failure) {
+        errno = ENOMEM;
+        return nullptr;
+    }
+    cookie_io_functions_t callbacks{};
+    callbacks.read = [](void* cookie, char* buffer, std::size_t) -> ssize_t {
+        auto& failure = *static_cast<ReadFailure*>(cookie);
+        // Even if stdio prefetches, only one byte is returned before the injected error.
+        if (!failure.read_prefix) {
+            failure.read_prefix = true;
+            return ::read(failure.fd, buffer, 1);
+        }
+        errno = EIO;
+        return -1;
+    };
+    callbacks.close = [](void* cookie) {
+        const std::unique_ptr<ReadFailure> failure(static_cast<ReadFailure*>(cookie));
+        return ::close(failure->fd);
+    };
+    auto* stream = ::fopencookie(failure.get(), mode, callbacks);
+    if (stream) {
+        failure.release();
+    }
+    return stream;
+}
+#endif
+
 int main() {
     for (const auto test : {test_open_out_of_memory, test_temp_dir_collision, test_items,
                             test_title_rejects_nul, test_persistence_and_versions,
@@ -948,6 +1023,9 @@ int main() {
                             test_symlink_parent_resolution, test_concurrent_first_open,
                             test_images, test_image_file_state_for_ancestors,
                             test_missing_and_damaged_media,
+#ifdef PLUTEUS_TEST_WRAP_FDOPEN
+                            test_media_read_error_after_probe,
+#endif
 #ifndef _WIN32
                             test_special_image_paths,
 #endif
