@@ -6,6 +6,8 @@ Follow the root development contract. This is the only wrapper around core.
   layout in `include/pluteus/c_api.h`. A handle is not concurrently usable.
 - Output parameters remain unchanged on failure. Returned strings are borrowed,
   non-null, and expire on the next successful mutation or handle destruction.
+  Problem-view strings also expire on the next successful `pluteus_repo_check`
+  on the same handle, even if the catalog did not change.
 - Preserve snapshot behavior across count, lookup, and enumeration. In-memory
   enumeration uses ID order; file-backed enumeration uses title then ID.
 - Keep exported declarations and `src/exports.map` consistent. Do not alias
