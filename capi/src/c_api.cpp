@@ -9,6 +9,7 @@
 #include <new>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -52,6 +53,11 @@ static_assert(static_cast<int32_t>(pluteus::ImageFileState::Unavailable) ==
               PLUTEUS_IMAGE_FILE_UNAVAILABLE);
 
 namespace {
+
+// Library paths cross the C ABI as UTF-8 on every platform.
+std::filesystem::path path_from_utf8(std::string_view utf8) {
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
 
 pluteus_status_t status_of(pluteus::ErrorCode code) {
     switch (code) {
@@ -140,7 +146,7 @@ pluteus_status_t pluteus_repo_open(const char* library_dir, pluteus_repo_t** out
     }
     return open_with(out_repo, [&] {
         using pluteus::CatalogRepository;
-        return CatalogRepository::open(pluteus::path_from_utf8(library_dir),
+        return CatalogRepository::open(path_from_utf8(library_dir),
                                        CatalogRepository::WalCheckpoint::AfterWrite);
     });
 }
@@ -274,7 +280,7 @@ pluteus_status_t pluteus_image_add_file(pluteus_repo_t* repo, uint64_t item_id, 
     }
     return guarded([&] {
         const auto id = repo->repository.add_image(item_id, static_cast<pluteus::ImageRole>(role),
-                                                   pluteus::path_from_utf8(source_path));
+                                                   path_from_utf8(source_path));
         repo->changed();
         if (out_image_id) {
             *out_image_id = id;
