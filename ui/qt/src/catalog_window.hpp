@@ -23,10 +23,11 @@ private slots:
 private:
     using Repo = std::unique_ptr<pluteus_repo_t, decltype(&pluteus_repo_destroy)>;
 
+    Repo open_repo();
+    void clear_details();
     void show_error(const QString& operation, pluteus_status_t status);
 
     QString library_dir_;
-    Repo repo_{nullptr, pluteus_repo_destroy};
     QLabel* count_label_;
     QListWidget* item_list_;
     QLabel* cover_label_;

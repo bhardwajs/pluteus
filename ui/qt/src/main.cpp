@@ -7,6 +7,7 @@
 #include <QImageReader>
 #include <QPixmap>
 #include <QPixmapCache>
+#include <QSignalBlocker>
 #include <QStandardPaths>
 
 #include <cstdlib>
@@ -78,6 +79,10 @@ QString default_library() {
            QStringLiteral("/pluteus");
 }
 
+QString path_tooltip(const QString& path) {
+    return QStringLiteral("<pre>%1</pre>").arg(path.toHtmlEscaped());
+}
+
 } // namespace
 
 CatalogWindow::CatalogWindow(QString library_dir) : library_dir_(std::move(library_dir)) {
@@ -99,31 +104,39 @@ void CatalogWindow::show_error(const QString& operation, pluteus_status_t status
     count_label_->setText(tr("%1: %2").arg(operation, describe(status)));
 }
 
-// Reopens the library so changes made elsewhere, such as by the CLI, are visible.
-void CatalogWindow::refresh() {
-    const QVariant selected = item_list_->currentItem()
-        ? item_list_->currentItem()->data(kItemIdRole) : QVariant();
-    item_list_->clear();
-    repo_.reset();
-    QPixmapCache::clear();
-
+CatalogWindow::Repo CatalogWindow::open_repo() {
     pluteus_repo_t* raw_repo = nullptr;
     const QByteArray dir = library_dir_.toUtf8();
     if (const auto status = pluteus_repo_open(dir.constData(), &raw_repo); status != PLUTEUS_OK) {
         show_error(tr("Could not open %1").arg(library_dir_), status);
+    }
+    return Repo(raw_repo, pluteus_repo_destroy);
+}
+
+// Reopens the library so changes made elsewhere, such as by the CLI, are visible.
+void CatalogWindow::refresh() {
+    const QSignalBlocker block_selection(item_list_);
+    const QVariant selected = item_list_->currentItem()
+        ? item_list_->currentItem()->data(kItemIdRole) : QVariant();
+    item_list_->clear();
+    clear_details();
+    QPixmapCache::clear();
+
+    auto repo = open_repo();
+    if (!repo) {
         return;
     }
-    repo_.reset(raw_repo);
-
     uint64_t count = 0;
-    if (const auto status = pluteus_repo_count(repo_.get(), &count); status != PLUTEUS_OK) {
+    if (const auto status = pluteus_repo_count(repo.get(), &count); status != PLUTEUS_OK) {
         show_error(tr("Could not read the catalog"), status);
         return;
     }
+    QListWidgetItem* restored = nullptr;
     for (uint64_t index = 0; index < count; ++index) {
-        pluteus_item_view_t item{};
-        if (const auto status = pluteus_repo_item_at(repo_.get(), index, &item);
+        pluteus_item_summary_t item{};
+        if (const auto status = pluteus_repo_summary_at(repo.get(), index, &item);
             status != PLUTEUS_OK) {
+            item_list_->clear();
             show_error(tr("Could not read the catalog"), status);
             return;
         }
@@ -134,29 +147,36 @@ void CatalogWindow::refresh() {
             item_list_);
         row->setData(kItemIdRole, QVariant::fromValue<qulonglong>(item.id));
         if (row->data(kItemIdRole) == selected) {
-            item_list_->setCurrentItem(row);
+            restored = row;
         }
     }
-    count_label_->setText(tr("%n item(s) in %1", nullptr, static_cast<int>(count))
-                              .arg(library_dir_));
-    if (!item_list_->currentItem() && count > 0) {
-        item_list_->setCurrentRow(0);
-    }
+    repo.reset();
+    item_list_->setCurrentItem(restored ? restored : item_list_->item(0));
     show_selected_item();
 }
 
-void CatalogWindow::show_selected_item() {
+void CatalogWindow::clear_details() {
     cover_label_->clear();
+    cover_label_->setToolTip(QString());
     details_label_->clear();
     photo_list_->clear();
+}
+
+void CatalogWindow::show_selected_item() {
+    clear_details();
+    count_label_->setText(tr("%n item(s) in %1", nullptr, item_list_->count()).arg(library_dir_));
     const auto* current = item_list_->currentItem();
-    if (!repo_ || !current) {
+    if (!current) {
+        return;
+    }
+    const auto repo = open_repo();
+    if (!repo) {
         return;
     }
     const auto id = current->data(kItemIdRole).toULongLong();
     pluteus_item_view_t item{};
     uint64_t image_count = 0;
-    if (const auto status = pluteus_repo_get(repo_.get(), id, &item); status != PLUTEUS_OK) {
+    if (const auto status = pluteus_repo_get(repo.get(), id, &item); status != PLUTEUS_OK) {
         show_error(tr("Could not read item %1").arg(id), status);
         return;
     }
@@ -171,14 +191,14 @@ void CatalogWindow::show_selected_item() {
                                       QString::fromUtf8(item.external_id).toHtmlEscaped(),
                                       notes));
     cover_label_->setText(tr("No cover"));
-    if (const auto status = pluteus_image_count(repo_.get(), id, &image_count);
+    if (const auto status = pluteus_image_count(repo.get(), id, &image_count);
         status != PLUTEUS_OK) {
         show_error(tr("Could not read images for item %1").arg(id), status);
         return;
     }
     for (uint64_t index = 0; index < image_count; ++index) {
         pluteus_image_view_t image{};
-        if (const auto status = pluteus_image_at(repo_.get(), id, index, &image);
+        if (const auto status = pluteus_image_at(repo.get(), id, index, &image);
             status != PLUTEUS_OK) {
             show_error(tr("Could not read images for item %1").arg(id), status);
             return;
@@ -195,13 +215,13 @@ void CatalogWindow::show_selected_item() {
             } else {
                 cover_label_->setPixmap(pixmap);
             }
-            cover_label_->setToolTip(path);
+            cover_label_->setToolTip(path_tooltip(path));
             continue;
         }
         const QPixmap pixmap = present ? load_scaled(path, photo_list_->iconSize()) : QPixmap();
         auto* row = new QListWidgetItem(photo_list_);
         const QString photo_name = tr("Photo %1").arg(photo_list_->count());
-        row->setToolTip(path);
+        row->setToolTip(path_tooltip(path));
         if (pixmap.isNull()) {
             row->setText(tr("%1 — %2").arg(photo_name,
                                            missing ? tr("Missing") : tr("Unreadable")));

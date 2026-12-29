@@ -172,8 +172,9 @@ buck2 build //ui/qt:pluteus --show-output
 buck2 run //ui/qt:pluteus -- --library /path/to/library
 ```
 
-The Qt app lists the library's items and shows the selected item's cover and
-photos. Add items and images with the CLI; select **Refresh** to see them.
+The Qt app lists the library's items and reads the selected item's current details,
+cover, and photos. Add items and images with the CLI; select **Refresh** to reload
+the list and its selection.
 
 ## WinUI 3 (native Windows x64)
 

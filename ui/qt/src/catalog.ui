@@ -7,7 +7,11 @@
   <layout class="QVBoxLayout" name="layout">
    <item>
     <layout class="QHBoxLayout" name="headerLayout">
-     <item><widget class="QLabel" name="countLabel"/></item>
+     <item>
+      <widget class="QLabel" name="countLabel">
+       <property name="textFormat"><enum>Qt::PlainText</enum></property>
+      </widget>
+     </item>
      <item>
       <spacer name="headerSpacer">
        <property name="orientation"><enum>Qt::Horizontal</enum></property>
@@ -46,7 +50,8 @@
               <widget class="QLabel" name="detailsLabel">
                <property name="alignment"><set>Qt::AlignLeading|Qt::AlignTop</set></property>
                <property name="wordWrap"><bool>true</bool></property>
-               <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+               <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard</set></property>
+               <property name="focusPolicy"><enum>Qt::StrongFocus</enum></property>
               </widget>
              </item>
             </layout>
