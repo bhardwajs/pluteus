@@ -25,22 +25,42 @@ genrule(
     target_compatible_with = LINUX,
 )
 
+cxx_library(
+    name = "catalog_window",
+    srcs = [
+        "src/catalog_window.cpp",
+        ":moc_catalog_window",
+    ],
+    header_namespace = "",
+    headers = {
+        "ui_catalog.h": ":uic_catalog",
+    },
+    exported_headers = {
+        "catalog_window.hpp": "src/catalog_window.hpp",
+    },
+    exported_deps = [
+        "//capi:pluteus_c",
+        "//third_party:qt6_widgets",
+    ],
+    target_compatible_with = LINUX,
+)
+
 cxx_binary(
     name = "pluteus",
     link_style = "static",
     srcs = [
         "src/main.cpp",
-        ":moc_catalog_window",
         ":rcc_catalog",
     ],
-    header_namespace = "",
-    headers = {
-        "catalog_window.hpp": "src/catalog_window.hpp",
-        "ui_catalog.h": ":uic_catalog",
-    },
-    deps = [
-        "//capi:pluteus_c",
-        "//third_party:qt6_widgets",
-    ],
+    deps = [":catalog_window"],
+    target_compatible_with = LINUX,
+)
+
+cxx_test(
+    name = "catalog_window_test",
+    link_style = "static",
+    srcs = ["tests/catalog_window_test.cpp"],
+    env = {"QT_QPA_PLATFORM": "offscreen"},
+    deps = [":catalog_window"],
     target_compatible_with = LINUX,
 )

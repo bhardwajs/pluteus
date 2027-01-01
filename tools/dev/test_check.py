@@ -66,13 +66,20 @@ class CheckTests(unittest.TestCase):
                 path.chmod(0o755)
             with patch.object(check, "require_tools"), patch.object(check, "core") as core, \
                     patch.object(check, "run", side_effect=[
-                        str(include), str(tools), None, "/build/libpluteus_c.so.2",
+                        str(include), str(tools), None, None, "/build/libpluteus_c.so.2",
                         "Library soname: [libpluteus_c.so.2]",
                     ]) as run:
                 check.qt()
             core.assert_called_once()
-            self.assertIn(f"qt.include_dir={include}", run.call_args_list[2].args)
-            self.assertIn(f"qt.tool_dir={tools}", run.call_args_list[2].args)
+            for index, command, target in [
+                (2, "test", "//ui/qt:catalog_window_test"),
+                (3, "build", "//ui/qt:pluteus"),
+            ]:
+                args = run.call_args_list[index].args
+                self.assertEqual(args[:2], ("buck2", command))
+                self.assertIn(target, args)
+                self.assertIn(f"qt.include_dir={include}", args)
+                self.assertIn(f"qt.tool_dir={tools}", args)
 
     def test_qt_missing_tools_fail_before_native_build(self):
         with tempfile.TemporaryDirectory() as directory:
