@@ -11,8 +11,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
-#include <QPixmapCache>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTextDocument>
@@ -268,6 +268,19 @@ void dismiss_image_error(CatalogWindow& window, const QString& title) {
     check(!window.findChild<QMessageBox*>("imageError"));
 }
 
+void verify_restarted_images(const QString& path) {
+    CatalogWindow window(path);
+    window.show();
+    child<QListWidget>(window, "itemList").setCurrentRow(1);
+    const auto& cover = child<QLabel>(window, "coverLabel").pixmap();
+    const auto& photos = child<QListWidget>(window, "photoList");
+    check(!cover.isNull() && cover.toImage().pixelColor(0, 0) == QColor(Qt::green));
+    check(photos.count() == 2);
+    for (int row = 0; row < photos.count(); ++row) {
+        check(!photos.item(row)->icon().pixmap(photos.iconSize()).isNull());
+    }
+}
+
 void manage_images() {
     const QTemporaryDir library;
     const QTemporaryDir sources;
@@ -344,15 +357,28 @@ void manage_images() {
         check(managed_cover != next_cover && managed_photo != photo);
     }
     check(QFile::remove(first_cover) && QFile::remove(photo) && QFile::remove(next_cover));
-    QPixmapCache::clear();
+
+    QProcess restart;
+    restart.setProcessChannelMode(QProcess::ForwardedChannels);
+    restart.start(QCoreApplication::applicationFilePath(),
+                  {QStringLiteral("--verify-restarted-images"), library.path()});
+    if (!restart.waitForStarted()) {
+        qFatal("Could not start image restart check: %s", qPrintable(restart.errorString()));
+    }
+    if (!restart.waitForFinished(10'000)) {
+        restart.kill();
+        restart.waitForFinished();
+        qFatal("Image restart check did not finish");
+    }
+    check(restart.exitStatus() == QProcess::NormalExit && restart.exitCode() == 0);
+
     {
         CatalogWindow window(library.path());
         window.show();
         child<QListWidget>(window, "itemList").setCurrentRow(1);
         auto& photos = child<QListWidget>(window, "photoList");
         auto& cover = child<QLabel>(window, "coverLabel");
-        check(!cover.pixmap().isNull() && photos.count() == 2 &&
-              !photos.item(0)->icon().isNull() && !photos.item(1)->icon().isNull());
+        check(photos.count() == 2);
         photos.setCurrentRow(0);
         photos.setCurrentRow(1, QItemSelectionModel::NoUpdate);
         child<QPushButton>(window, "removePhotoButton").click();
@@ -392,6 +418,11 @@ void manage_images() {
 int main(int argc, char** argv) {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    const auto args = app.arguments();
+    if (args.size() == 3 && args.at(1) == QStringLiteral("--verify-restarted-images")) {
+        verify_restarted_images(args.at(2));
+        return 0;
+    }
     const QTemporaryDir library;
     check(library.isValid());
     uint64_t edited_id = 0;
