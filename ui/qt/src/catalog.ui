@@ -76,6 +76,20 @@
         </layout>
        </item>
        <item>
+        <layout class="QHBoxLayout" name="coverActions">
+         <item>
+          <widget class="QPushButton" name="setCoverButton">
+           <property name="text"><string>Set Cover…</string></property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="removeCoverButton">
+           <property name="text"><string>Remove Cover</string></property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
         <widget class="QListWidget" name="photoList">
          <property name="accessibleName"><string>Photos</string></property>
          <property name="viewMode"><enum>QListView::IconMode</enum></property>
@@ -84,6 +98,20 @@
          <property name="resizeMode"><enum>QListView::Adjust</enum></property>
          <property name="spacing"><number>8</number></property>
         </widget>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="photoActions">
+         <item>
+          <widget class="QPushButton" name="addPhotoButton">
+           <property name="text"><string>Add Photo…</string></property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="removePhotoButton">
+           <property name="text"><string>Remove Selected Photo</string></property>
+          </widget>
+         </item>
+        </layout>
        </item>
       </layout>
      </widget>

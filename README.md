@@ -204,8 +204,13 @@ buck2 run //ui/qt:pluteus -- --library /path/to/library
 
 Use **Add** to create a book, CD, or DVD, or select an item and use **Edit** to
 change its saved fields. **Delete** asks for confirmation before removing the
-selected item and its image records; the media files remain on disk. Use the CLI
-to manage images. Select **Refresh** to reload changes made outside the Qt app.
+selected item and its image records; the media files remain on disk.
+Use **Set Cover…** or **Add Photo…** to attach an image to the selected item.
+A new cover turns the previous cover into a photo. Qt displays the library's
+copies, so the originals can be moved or deleted. **Remove Cover** and
+**Remove Selected Photo** remove only the corresponding records, even if a copy
+is missing or cannot be displayed. Select **Refresh** to reload changes made
+outside the Qt app.
 
 Run `python3 tools/dev/check.py qt` to build the app and run the offscreen Qt
 widget regression test and native checks.
