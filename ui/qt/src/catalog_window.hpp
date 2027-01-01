@@ -33,6 +33,8 @@ private:
     void reload(std::optional<uint64_t> current, bool select_first, bool select_current = true);
     void open_item_form(std::optional<uint64_t> id);
     void confirm_delete();
+    void choose_image(int32_t role);
+    void remove_image(uint64_t image_id);
     void clear_details();
     void show_error(const QString& operation, pluteus_status_t status);
 
@@ -44,4 +46,9 @@ private:
     QListWidget* photo_list_;
     QPushButton* edit_button_;
     QPushButton* delete_button_;
+    QPushButton* set_cover_button_;
+    QPushButton* remove_cover_button_;
+    QPushButton* add_photo_button_;
+    QPushButton* remove_photo_button_;
+    std::optional<uint64_t> cover_id_;
 };

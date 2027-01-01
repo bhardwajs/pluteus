@@ -3,11 +3,15 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QImage>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPixmapCache>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
@@ -242,9 +246,128 @@ void preserve_leading_bom(const QString& path) {
           QByteArray(saved.external_id) == external_id && QByteArray(saved.notes) == notes);
 }
 
+void choose_file(CatalogWindow& window, const char* action, const QString& file) {
+    child<QPushButton>(window, action).click();
+    auto& dialog = child<QFileDialog>(window);
+    check(dialog.isVisible());
+    if (file.isEmpty()) {
+        dialog.reject();
+    } else {
+        dialog.selectFile(file);
+        check(QMetaObject::invokeMethod(&dialog, "accept", Qt::DirectConnection));
+    }
+    check(!dialog.isVisible());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void manage_images() {
+    const QTemporaryDir library;
+    const QTemporaryDir sources;
+    check(library.isValid() && sources.isValid());
+    uint64_t id = 0;
+    check(pluteus_repo_add(open(library.path()).get(), PLUTEUS_MEDIA_BOOK, "Book", "Author",
+                          2000, "", "", &id) == PLUTEUS_OK);
+    uint64_t other = 0;
+    check(pluteus_repo_add(open(library.path()).get(), PLUTEUS_MEDIA_CD, "Album", "Artist",
+                          2000, "", "", &other) == PLUTEUS_OK);
+    const QString first_cover = sources.filePath(QStringLiteral("couverture-\u00e9.bmp"));
+    const QString photo = sources.filePath(QStringLiteral("photo.data"));
+    const QString next_cover = sources.filePath(QStringLiteral("new-cover.bmp"));
+    const QString invalid_path = sources.filePath(QStringLiteral("invalid.bmp"));
+    QImage image(20, 30, QImage::Format_RGB32);
+    for (const auto& [path, color] : {std::pair{first_cover, Qt::red}, std::pair{photo, Qt::blue},
+                                      std::pair{next_cover, Qt::green}}) {
+        image.fill(color);
+        check(image.save(path, "BMP"));
+    }
+    {
+        QFile invalid(invalid_path);
+        check(invalid.open(QIODevice::WriteOnly) && invalid.write("not an image") == 12);
+    }
+    const auto image_count = [&] {
+        uint64_t count = 0;
+        check(pluteus_image_count(open(library.path()).get(), id, &count) == PLUTEUS_OK);
+        return count;
+    };
+    QString managed_photo, managed_cover;
+    {
+        CatalogWindow window(library.path());
+        window.show();
+        auto& items = child<QListWidget>(window, "itemList");
+        auto& photos = child<QListWidget>(window, "photoList");
+        auto& cover = child<QLabel>(window, "coverLabel");
+        auto& status = child<QLabel>(window, "countLabel");
+        auto& set_cover = child<QPushButton>(window, "setCoverButton");
+        auto& add_photo = child<QPushButton>(window, "addPhotoButton");
+        auto& remove_cover = child<QPushButton>(window, "removeCoverButton");
+        auto& remove_photo = child<QPushButton>(window, "removePhotoButton");
+        check(selection(items) == other);
+        items.clearSelection();
+        check(!set_cover.isEnabled() && !add_photo.isEnabled() &&
+              !remove_cover.isEnabled() && !remove_photo.isEnabled());
+        items.setCurrentRow(1);
+        check(selection(items) == id && set_cover.isEnabled() && add_photo.isEnabled());
+        items.setCurrentRow(0, QItemSelectionModel::NoUpdate);
+        choose_file(window, "setCoverButton", first_cover);
+        check(selection(items) == id && remove_cover.isEnabled() && !cover.pixmap().isNull());
+        choose_file(window, "addPhotoButton", photo);
+        check(photos.count() == 1 && !photos.item(0)->icon().isNull());
+        check(!remove_photo.isEnabled());
+        photos.setCurrentRow(0);
+        const QString before_cancel = status.text();
+        choose_file(window, "addPhotoButton", {});
+        check(status.text() == before_cancel && image_count() == 2 &&
+              photos.count() == 1 && remove_photo.isEnabled());
+        choose_file(window, "setCoverButton", invalid_path);
+        check(status.text().contains(QStringLiteral("not a JPEG")) &&
+              image_count() == 2 && !cover.pixmap().isNull() && photos.count() == 1);
+        choose_file(window, "setCoverButton", next_cover);
+        check(selection(items) == id && image_count() == 3 &&
+              cover.pixmap().toImage().pixelColor(0, 0) == QColor(Qt::green));
+        check(photos.count() == 2 && !photos.item(1)->icon().isNull());
+
+        const auto repo = open(library.path());
+        pluteus_image_view_t view{};
+        check(pluteus_image_at(repo.get(), id, 0, &view) == PLUTEUS_OK);
+        managed_cover = QString::fromUtf8(view.path);
+        check(pluteus_image_at(repo.get(), id, 1, &view) == PLUTEUS_OK);
+        managed_photo = QString::fromUtf8(view.path);
+        check(managed_cover != next_cover && managed_photo != photo);
+    }
+    check(QFile::remove(first_cover) && QFile::remove(photo) && QFile::remove(next_cover));
+    QPixmapCache::clear();
+    {
+        CatalogWindow window(library.path());
+        window.show();
+        child<QListWidget>(window, "itemList").setCurrentRow(1);
+        auto& photos = child<QListWidget>(window, "photoList");
+        auto& cover = child<QLabel>(window, "coverLabel");
+        check(!cover.pixmap().isNull() && photos.count() == 2 &&
+              !photos.item(0)->icon().isNull() && !photos.item(1)->icon().isNull());
+        photos.setCurrentRow(0);
+        photos.setCurrentRow(1, QItemSelectionModel::NoUpdate);
+        child<QPushButton>(window, "removePhotoButton").click();
+        check(image_count() == 2 && photos.count() == 1 && QFile::exists(managed_photo));
+        const auto repo = open(library.path());
+        pluteus_image_view_t remaining{};
+        check(pluteus_image_at(repo.get(), id, 1, &remaining) == PLUTEUS_OK &&
+              QString::fromUtf8(remaining.path) != managed_photo);
+        child<QPushButton>(window, "removeCoverButton").click();
+        check(image_count() == 1 && cover.text() == QStringLiteral("No cover") &&
+              QFile::exists(managed_cover) && photos.count() == 1);
+        check(QFile::remove(QString::fromUtf8(remaining.path)));
+        child<QPushButton>(window, "refreshButton").click();
+        check(photos.count() == 1 && photos.item(0)->text().contains(QStringLiteral("Missing")));
+        photos.setCurrentRow(0);
+        child<QPushButton>(window, "removePhotoButton").click();
+        check(image_count() == 0 && photos.count() == 0);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     const QTemporaryDir library;
     check(library.isValid());
@@ -252,4 +375,5 @@ int main(int argc, char** argv) {
     create_and_edit(library.path(), edited_id);
     reopen_and_check_failed_write(library.path(), edited_id);
     preserve_leading_bom(library.path());
+    manage_images();
 }

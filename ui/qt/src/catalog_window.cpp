@@ -4,6 +4,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QImageReader>
 #include <QLineEdit>
@@ -20,6 +21,7 @@
 namespace {
 
 constexpr int kItemIdRole = Qt::UserRole;
+constexpr int kImageIdRole = Qt::UserRole;
 
 QString describe(pluteus_status_t status) {
     switch (status) {
@@ -37,6 +39,8 @@ QString describe(pluteus_status_t status) {
         return QObject::tr("the catalog database is damaged or is not a Pluteus catalog");
     case PLUTEUS_UNSUPPORTED_VERSION:
         return QObject::tr("the catalog was written by a newer version of Pluteus");
+    case PLUTEUS_UNSUPPORTED_FORMAT:
+        return QObject::tr("not a JPEG, PNG, GIF, WebP or BMP image");
     default:
         return QObject::tr("error %1").arg(status);
     }
@@ -110,6 +114,10 @@ CatalogWindow::CatalogWindow(QString library_dir) : library_dir_(std::move(libra
     photo_list_ = ui.photoList;
     edit_button_ = ui.editButton;
     delete_button_ = ui.deleteButton;
+    set_cover_button_ = ui.setCoverButton;
+    remove_cover_button_ = ui.removeCoverButton;
+    add_photo_button_ = ui.addPhotoButton;
+    remove_photo_button_ = ui.removePhotoButton;
     ui.splitter->setStretchFactor(1, 2);
     connect(ui.refreshButton, &QPushButton::clicked, this, &CatalogWindow::refresh);
     connect(ui.addButton, &QPushButton::clicked, this, [this] { open_item_form(std::nullopt); });
@@ -119,6 +127,24 @@ CatalogWindow::CatalogWindow(QString library_dir) : library_dir_(std::move(libra
         }
     });
     connect(delete_button_, &QPushButton::clicked, this, &CatalogWindow::confirm_delete);
+    connect(set_cover_button_, &QPushButton::clicked, this,
+            [this] { choose_image(PLUTEUS_IMAGE_COVER); });
+    connect(add_photo_button_, &QPushButton::clicked, this,
+            [this] { choose_image(PLUTEUS_IMAGE_PHOTO); });
+    connect(remove_cover_button_, &QPushButton::clicked, this, [this] {
+        if (cover_id_) {
+            remove_image(*cover_id_);
+        }
+    });
+    connect(remove_photo_button_, &QPushButton::clicked, this, [this] {
+        const auto selected = photo_list_->selectedItems();
+        if (selected.size() == 1) {
+            remove_image(selected.front()->data(kImageIdRole).toULongLong());
+        }
+    });
+    connect(photo_list_, &QListWidget::itemSelectionChanged, this, [this] {
+        remove_photo_button_->setEnabled(photo_list_->selectedItems().size() == 1);
+    });
     connect(item_list_, &QListWidget::itemSelectionChanged, this,
             &CatalogWindow::show_selected_item);
     refresh();
@@ -361,11 +387,59 @@ void CatalogWindow::confirm_delete() {
     confirmation->open();
 }
 
+void CatalogWindow::choose_image(int32_t role) {
+    const auto id = selected_id();
+    if (!id) {
+        return;
+    }
+    const bool cover = role == PLUTEUS_IMAGE_COVER;
+    auto* dialog = new QFileDialog(this, cover ? tr("Set cover") : tr("Add photo"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setFileMode(QFileDialog::ExistingFile);
+    connect(dialog, &QFileDialog::fileSelected, this, [this, id = *id, role, cover](const QString& path) {
+        auto repo = open_repo();
+        if (!repo) {
+            return;
+        }
+        const QByteArray source = path.toUtf8();
+        if (const auto status = pluteus_image_add_file(repo.get(), id, role, source.constData(), nullptr);
+            status != PLUTEUS_OK) {
+            show_error(cover ? tr("Could not set cover") : tr("Could not add photo"), status);
+            return;
+        }
+        repo.reset();
+        reload(id, false);
+    });
+    dialog->open();
+}
+
+void CatalogWindow::remove_image(uint64_t image_id) {
+    const auto item_id = selected_id();
+    if (!item_id) {
+        return;
+    }
+    auto repo = open_repo();
+    if (!repo) {
+        return;
+    }
+    if (const auto status = pluteus_image_remove(repo.get(), image_id); status != PLUTEUS_OK) {
+        show_error(tr("Could not remove image"), status);
+        return;
+    }
+    repo.reset();
+    reload(item_id, false);
+}
+
 void CatalogWindow::clear_details() {
+    cover_id_.reset();
     cover_label_->clear();
     cover_label_->setToolTip(QString());
     details_label_->clear();
     photo_list_->clear();
+    set_cover_button_->setEnabled(false);
+    remove_cover_button_->setEnabled(false);
+    add_photo_button_->setEnabled(false);
+    remove_photo_button_->setEnabled(false);
 }
 
 void CatalogWindow::show_selected_item() {
@@ -387,6 +461,8 @@ void CatalogWindow::show_selected_item() {
         show_error(tr("Could not read item %1").arg(*id), status);
         return;
     }
+    set_cover_button_->setEnabled(true);
+    add_photo_button_->setEnabled(true);
     QString notes = QString::fromUtf8(item.notes).toHtmlEscaped();
     notes.replace(QStringLiteral("\r\n"), QStringLiteral("<br>"));
     notes.replace(QChar('\n'), QStringLiteral("<br>"));
@@ -415,6 +491,8 @@ void CatalogWindow::show_selected_item() {
         const bool present = image.file_state == PLUTEUS_IMAGE_FILE_PRESENT;
         const bool missing = image.file_state == PLUTEUS_IMAGE_FILE_MISSING;
         if (image.role == PLUTEUS_IMAGE_COVER) {
+            cover_id_ = image.id;
+            remove_cover_button_->setEnabled(true);
             const QPixmap pixmap = present ? load_scaled(path, cover_label_->size()) : QPixmap();
             if (pixmap.isNull()) {
                 cover_label_->setText(missing ? tr("Cover file missing")
@@ -427,6 +505,7 @@ void CatalogWindow::show_selected_item() {
         }
         const QPixmap pixmap = present ? load_scaled(path, photo_list_->iconSize()) : QPixmap();
         auto* row = new QListWidgetItem(photo_list_);
+        row->setData(kImageIdRole, QVariant::fromValue<qulonglong>(image.id));
         const QString photo_name = tr("Photo %1").arg(photo_list_->count());
         row->setToolTip(path_tooltip(path));
         if (pixmap.isNull()) {
