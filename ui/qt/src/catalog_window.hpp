@@ -46,6 +46,7 @@ private:
     QString library_dir_;
     QLineEdit* title_search_;
     int visible_count_ = 0;
+    bool status_error_ = false;
     QLabel* count_label_;
     QListWidget* item_list_;
     QLabel* cover_label_;

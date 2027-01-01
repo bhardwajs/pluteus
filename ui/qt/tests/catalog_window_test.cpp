@@ -481,6 +481,12 @@ void search_titles(const QString& path) {
     search.clear();
     check(visible_ids() == QList{alpha, atlas, beta, zulu});
     no_selection();
+
+    check(pluteus_repo_remove(repo.get(), zulu) == PLUTEUS_OK);
+    list.setCurrentRow(3);
+    check(count.text().contains(QStringLiteral("not found")));
+    search.setText(QStringLiteral("zULu"));
+    check(count.text().contains(QStringLiteral("not found")));
 }
 
 } // namespace

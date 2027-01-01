@@ -154,6 +154,7 @@ CatalogWindow::CatalogWindow(QString library_dir) : library_dir_(std::move(libra
 }
 
 void CatalogWindow::show_error(const QString& operation, pluteus_status_t status) {
+    status_error_ = true;
     count_label_->setText(tr("%1: %2").arg(operation, describe(status)));
 }
 
@@ -219,7 +220,7 @@ void CatalogWindow::apply_title_filter() {
     if (selected && selected->isHidden()) {
         item_list_->clearSelection();
         show_selected_item();
-    } else {
+    } else if (!status_error_) {
         update_count_label();
     }
 }
@@ -244,6 +245,7 @@ QListWidgetItem* CatalogWindow::filter_rows() {
 }
 
 void CatalogWindow::update_count_label() {
+    status_error_ = false;
     if (title_search_->text().isEmpty()) {
         count_label_->setText(tr("%n item(s) in %1", nullptr, visible_count_).arg(library_dir_));
     } else if (visible_count_ == 0) {
