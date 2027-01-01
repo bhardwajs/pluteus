@@ -260,6 +260,14 @@ void choose_file(CatalogWindow& window, const char* action, const QString& file)
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void dismiss_image_error(CatalogWindow& window, const QString& title) {
+    auto& box = child<QMessageBox>(window, "imageError");
+    check(box.isVisible() && box.isModal() && box.windowTitle() == title);
+    box.button(QMessageBox::Ok)->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    check(!window.findChild<QMessageBox*>("imageError"));
+}
+
 void manage_images() {
     const QTemporaryDir library;
     const QTemporaryDir sources;
@@ -319,6 +327,7 @@ void manage_images() {
         check(status.text() == before_cancel && image_count() == 2 &&
               photos.count() == 1 && remove_photo.isEnabled());
         choose_file(window, "setCoverButton", invalid_path);
+        dismiss_image_error(window, QStringLiteral("Could not set cover"));
         check(status.text().contains(QStringLiteral("not a JPEG")) &&
               image_count() == 2 && !cover.pixmap().isNull() && photos.count() == 1);
         choose_file(window, "setCoverButton", next_cover);
@@ -361,6 +370,20 @@ void manage_images() {
         photos.setCurrentRow(0);
         child<QPushButton>(window, "removePhotoButton").click();
         check(image_count() == 0 && photos.count() == 0);
+
+        const QString stale = sources.filePath(QStringLiteral("stale.bmp"));
+        check(image.save(stale, "BMP"));
+        uint64_t stale_id = 0;
+        check(pluteus_image_add_file(open(library.path()).get(), id, PLUTEUS_IMAGE_PHOTO,
+                                     stale.toUtf8().constData(), &stale_id) == PLUTEUS_OK);
+        child<QPushButton>(window, "refreshButton").click();
+        check(photos.count() == 1);
+        photos.setCurrentRow(0);
+        check(pluteus_image_remove(open(library.path()).get(), stale_id) == PLUTEUS_OK);
+        child<QPushButton>(window, "removePhotoButton").click();
+        dismiss_image_error(window, QStringLiteral("Could not remove image"));
+        check(child<QLabel>(window, "countLabel").text().startsWith(
+                  QStringLiteral("Could not remove image")) && image_count() == 0);
     }
 }
 

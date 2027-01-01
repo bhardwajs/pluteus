@@ -37,6 +37,7 @@ private:
     void remove_image(uint64_t image_id);
     void clear_details();
     void show_error(const QString& operation, pluteus_status_t status);
+    void show_image_error(const QString& operation, pluteus_status_t status);
 
     QString library_dir_;
     QLabel* count_label_;

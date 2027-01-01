@@ -154,6 +154,15 @@ void CatalogWindow::show_error(const QString& operation, pluteus_status_t status
     count_label_->setText(tr("%1: %2").arg(operation, describe(status)));
 }
 
+void CatalogWindow::show_image_error(const QString& operation, pluteus_status_t status) {
+    show_error(operation, status);
+    auto* box = new QMessageBox(QMessageBox::Warning, operation, describe(status) + QChar('.'),
+                                QMessageBox::Ok, this);
+    box->setObjectName(QStringLiteral("imageError"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->open();
+}
+
 CatalogWindow::Repo CatalogWindow::open_repo() {
     pluteus_status_t status;
     auto repo = open_repo(status);
@@ -397,14 +406,16 @@ void CatalogWindow::choose_image(int32_t role) {
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setFileMode(QFileDialog::ExistingFile);
     connect(dialog, &QFileDialog::fileSelected, this, [this, id = *id, role, cover](const QString& path) {
-        auto repo = open_repo();
+        pluteus_status_t status;
+        auto repo = open_repo(status);
         if (!repo) {
+            show_image_error(tr("Could not open %1").arg(library_dir_), status);
             return;
         }
         const QByteArray source = path.toUtf8();
-        if (const auto status = pluteus_image_add_file(repo.get(), id, role, source.constData(), nullptr);
-            status != PLUTEUS_OK) {
-            show_error(cover ? tr("Could not set cover") : tr("Could not add photo"), status);
+        status = pluteus_image_add_file(repo.get(), id, role, source.constData(), nullptr);
+        if (status != PLUTEUS_OK) {
+            show_image_error(cover ? tr("Could not set cover") : tr("Could not add photo"), status);
             return;
         }
         repo.reset();
@@ -418,12 +429,14 @@ void CatalogWindow::remove_image(uint64_t image_id) {
     if (!item_id) {
         return;
     }
-    auto repo = open_repo();
+    pluteus_status_t status;
+    auto repo = open_repo(status);
     if (!repo) {
+        show_image_error(tr("Could not open %1").arg(library_dir_), status);
         return;
     }
-    if (const auto status = pluteus_image_remove(repo.get(), image_id); status != PLUTEUS_OK) {
-        show_error(tr("Could not remove image"), status);
+    if (status = pluteus_image_remove(repo.get(), image_id); status != PLUTEUS_OK) {
+        show_image_error(tr("Could not remove image"), status);
         return;
     }
     repo.reset();
