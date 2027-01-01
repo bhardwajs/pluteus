@@ -9,6 +9,7 @@
 #include <optional>
 
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QPushButton;
@@ -30,6 +31,9 @@ private:
     Repo open_repo(pluteus_status_t& status) const;
     QListWidgetItem* selected_row() const;
     std::optional<uint64_t> selected_id() const;
+    void apply_title_filter();
+    QListWidgetItem* filter_rows();
+    void update_count_label();
     void reload(std::optional<uint64_t> current, bool select_first, bool select_current = true);
     void open_item_form(std::optional<uint64_t> id);
     void confirm_delete();
@@ -40,6 +44,8 @@ private:
     void show_image_error(const QString& operation, pluteus_status_t status);
 
     QString library_dir_;
+    QLineEdit* title_search_;
+    int visible_count_ = 0;
     QLabel* count_label_;
     QListWidget* item_list_;
     QLabel* cover_label_;

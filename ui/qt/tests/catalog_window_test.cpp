@@ -413,6 +413,72 @@ void manage_images() {
     }
 }
 
+void search_titles(const QString& path) {
+    const auto repo = open(path);
+    const auto add = [&](const QString& title, const char* creator) {
+        uint64_t id = 0;
+        check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_BOOK, title.toUtf8().constData(),
+                              creator, 2000, "external", "notes", &id) == PLUTEUS_OK);
+        return id;
+    };
+    const auto zulu = add(QStringLiteral("Zulu Caf\u00e9"), "Creator");
+    const auto atlas = add(QStringLiteral("Atlas"), "Caf\xc3\xa9");
+    const auto alpha = add(QStringLiteral("Alpha Caf\u00c9"), "Creator");
+
+    CatalogWindow window(path);
+    window.show();
+    auto& list = child<QListWidget>(window, "itemList");
+    auto& search = child<QLineEdit>(window, "titleSearch");
+    auto& count = child<QLabel>(window, "countLabel");
+    auto& details = child<QLabel>(window, "detailsLabel");
+    auto& cover = child<QLabel>(window, "coverLabel");
+    auto& photos = child<QListWidget>(window, "photoList");
+    auto& edit = child<QPushButton>(window, "editButton");
+    auto& remove = child<QPushButton>(window, "deleteButton");
+    auto& refresh = child<QPushButton>(window, "refreshButton");
+    const auto visible_ids = [&] {
+        QList<uint64_t> ids;
+        for (int row = 0; row < list.count(); ++row) {
+            if (!list.item(row)->isHidden()) {
+                ids.append(list.item(row)->data(Qt::UserRole).toULongLong());
+            }
+        }
+        return ids;
+    };
+    const auto no_selection = [&] {
+        check(!list.currentItem() && list.selectedItems().empty());
+        check(details.text().isEmpty() && cover.text().isEmpty() && photos.count() == 0);
+        check(!edit.isEnabled() && !remove.isEnabled());
+    };
+
+    check(visible_ids() == QList{alpha, atlas, zulu});
+    list.setCurrentRow(2);
+    const auto beta = add(QStringLiteral("Beta Caf\u00e9"), "Creator");
+    search.setText(QStringLiteral("aF\u00c9"));
+    check(visible_ids() == QList{alpha, zulu});
+    check(selection(list) == zulu && details.text().contains(QStringLiteral("Zulu")));
+    check(edit.isEnabled() && remove.isEnabled());
+
+    refresh.click();
+    check(visible_ids() == QList{alpha, beta, zulu} && selection(list) == zulu);
+    auto& dialog = form(window, "editButton");
+    child<QLineEdit>(dialog, "titleField").setText(QStringLiteral("Zulu renamed"));
+    click(dialog, QDialogButtonBox::Save);
+    check(visible_ids() == QList{alpha, beta});
+    no_selection();
+
+    list.setCurrentRow(0);
+    search.setText(QStringLiteral("bETa"));
+    check(visible_ids() == QList{beta});
+    no_selection();
+    search.setText(QStringLiteral("2000"));
+    check(visible_ids().isEmpty() && count.text() == QStringLiteral("No matching titles"));
+    no_selection();
+    search.clear();
+    check(visible_ids() == QList{alpha, atlas, beta, zulu});
+    no_selection();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -430,4 +496,7 @@ int main(int argc, char** argv) {
     reopen_and_check_failed_write(library.path(), edited_id);
     preserve_leading_bom(library.path());
     manage_images();
+    const QTemporaryDir search_library;
+    check(search_library.isValid());
+    search_titles(search_library.path());
 }
