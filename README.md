@@ -209,8 +209,12 @@ Use **Set Cover…** or **Add Photo…** to attach an image to the selected item
 A new cover turns the previous cover into a photo. Qt displays the library's
 copies, so the originals can be moved or deleted. **Remove Cover** and
 **Remove Selected Photo** remove only the corresponding records, even if a copy
-is missing or cannot be displayed. Select **Refresh** to reload changes made
-outside the Qt app.
+is missing or cannot be displayed.
+
+**Search titles** filters the loaded list by a case-insensitive
+title substring without changing its order. Clear the search to show all items.
+If a selected title stops matching, its details are cleared. Select **Refresh**
+to reload changes made outside the Qt app and reapply the current search.
 
 Run `python3 tools/dev/check.py qt` to build the app and run the offscreen Qt
 widget regression test and native checks.

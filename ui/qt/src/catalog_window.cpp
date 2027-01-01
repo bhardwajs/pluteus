@@ -21,6 +21,7 @@
 namespace {
 
 constexpr int kItemIdRole = Qt::UserRole;
+constexpr int kItemTitleRole = Qt::UserRole + 1;
 constexpr int kImageIdRole = Qt::UserRole;
 
 QString describe(pluteus_status_t status) {
@@ -107,6 +108,7 @@ QLineEdit* item_text_field(QDialog* dialog, const QString& name, const QString& 
 CatalogWindow::CatalogWindow(QString library_dir) : library_dir_(std::move(library_dir)) {
     Ui::CatalogWindow ui;
     ui.setupUi(this);
+    title_search_ = ui.titleSearch;
     count_label_ = ui.countLabel;
     item_list_ = ui.itemList;
     cover_label_ = ui.coverLabel;
@@ -145,12 +147,14 @@ CatalogWindow::CatalogWindow(QString library_dir) : library_dir_(std::move(libra
     connect(photo_list_, &QListWidget::itemSelectionChanged, this, [this] {
         remove_photo_button_->setEnabled(photo_list_->selectedItems().size() == 1);
     });
+    connect(title_search_, &QLineEdit::textChanged, this, &CatalogWindow::apply_title_filter);
     connect(item_list_, &QListWidget::itemSelectionChanged, this,
             &CatalogWindow::show_selected_item);
     refresh();
 }
 
 void CatalogWindow::show_error(const QString& operation, pluteus_status_t status) {
+    status_error_ = true;
     count_label_->setText(tr("%1: %2").arg(operation, describe(status)));
 }
 
@@ -199,6 +203,58 @@ std::optional<uint64_t> CatalogWindow::selected_id() const {
     return std::nullopt;
 }
 
+void CatalogWindow::apply_title_filter() {
+    if (!title_search_->isEnabled()) {
+        return;
+    }
+    const QSignalBlocker block_selection(item_list_);
+    auto* selected = selected_row();
+    filter_rows();
+    if (const auto* current = item_list_->currentItem(); current && current->isHidden()) {
+        if (selected && !selected->isHidden()) {
+            item_list_->setCurrentItem(selected, QItemSelectionModel::NoUpdate);
+        } else {
+            item_list_->selectionModel()->clearCurrentIndex();
+        }
+    }
+    if (selected && selected->isHidden()) {
+        item_list_->clearSelection();
+        show_selected_item();
+    } else if (!status_error_) {
+        update_count_label();
+    }
+}
+
+QListWidgetItem* CatalogWindow::filter_rows() {
+    const QString query = title_search_->text();
+    QListWidgetItem* first_match = nullptr;
+    visible_count_ = 0;
+    for (int index = 0; index < item_list_->count(); ++index) {
+        auto* row = item_list_->item(index);
+        const bool matches = row->data(kItemTitleRole).toString()
+                                 .contains(query, Qt::CaseInsensitive);
+        row->setHidden(!matches);
+        if (matches) {
+            if (!first_match) {
+                first_match = row;
+            }
+            ++visible_count_;
+        }
+    }
+    return first_match;
+}
+
+void CatalogWindow::update_count_label() {
+    status_error_ = false;
+    if (title_search_->text().isEmpty()) {
+        count_label_->setText(tr("%n item(s) in %1", nullptr, visible_count_).arg(library_dir_));
+    } else if (visible_count_ == 0) {
+        count_label_->setText(tr("No matching titles"));
+    } else {
+        count_label_->setText(tr("%n matching title(s)", nullptr, visible_count_));
+    }
+}
+
 // Restores `current` as the current row, selecting it unless `select_current` is false.
 void CatalogWindow::reload(std::optional<uint64_t> current, bool select_first,
                            bool select_current) {
@@ -211,10 +267,12 @@ void CatalogWindow::reload(std::optional<uint64_t> current, bool select_first,
 
     auto repo = open_repo();
     if (!repo) {
+        title_search_->setEnabled(false);
         return;
     }
     uint64_t count = 0;
     if (const auto status = pluteus_repo_count(repo.get(), &count); status != PLUTEUS_OK) {
+        title_search_->setEnabled(false);
         show_error(tr("Could not read the catalog"), status);
         return;
     }
@@ -224,25 +282,29 @@ void CatalogWindow::reload(std::optional<uint64_t> current, bool select_first,
         if (const auto status = pluteus_repo_summary_at(repo.get(), index, &item);
             status != PLUTEUS_OK) {
             item_list_->clear();
+            title_search_->setEnabled(false);
             show_error(tr("Could not read the catalog"), status);
             return;
         }
+        const QString title = QString::fromUtf8(item.title);
         auto* row = new QListWidgetItem(
             tr("%1 — %2 (%3)")
-                .arg(QString::fromUtf8(item.title), QString::fromUtf8(item.creator),
-                     QString::number(item.release_year)),
+                .arg(title, QString::fromUtf8(item.creator), QString::number(item.release_year)),
             item_list_);
         row->setData(kItemIdRole, QVariant::fromValue<qulonglong>(item.id));
+        row->setData(kItemTitleRole, title);
         if (item.id == current) {
             restored = row;
         }
     }
     repo.reset();
-    if (restored) {
+    title_search_->setEnabled(true);
+    auto* first_match = filter_rows();
+    if (restored && !restored->isHidden()) {
         item_list_->setCurrentItem(restored, select_current ? QItemSelectionModel::ClearAndSelect
                                                             : QItemSelectionModel::NoUpdate);
-    } else if (select_first) {
-        item_list_->setCurrentItem(item_list_->item(0));
+    } else if (!restored && select_first) {
+        item_list_->setCurrentItem(first_match);
     } else {
         item_list_->setCurrentItem(nullptr);
     }
@@ -457,7 +519,7 @@ void CatalogWindow::clear_details() {
 
 void CatalogWindow::show_selected_item() {
     clear_details();
-    count_label_->setText(tr("%n item(s) in %1", nullptr, item_list_->count()).arg(library_dir_));
+    update_count_label();
     const auto id = selected_id();
     edit_button_->setEnabled(id.has_value());
     delete_button_->setEnabled(id.has_value());
