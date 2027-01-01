@@ -453,6 +453,8 @@ void search_titles(const QString& path) {
 
     check(visible_ids() == QList{alpha, atlas, zulu});
     list.setCurrentRow(2);
+    list.setCurrentRow(1, QItemSelectionModel::NoUpdate);
+    check(selection(list) == atlas && list.selectedItems() == QList{list.item(2)});
     const auto beta = add(QStringLiteral("Beta Caf\u00e9"), "Creator");
     search.setText(QStringLiteral("aF\u00c9"));
     check(visible_ids() == QList{alpha, zulu});
@@ -461,6 +463,8 @@ void search_titles(const QString& path) {
 
     refresh.click();
     check(visible_ids() == QList{alpha, beta, zulu} && selection(list) == zulu);
+    check(list.selectedItems() == QList{list.currentItem()} &&
+          details.text().contains(QStringLiteral("Zulu")));
     auto& dialog = form(window, "editButton");
     child<QLineEdit>(dialog, "titleField").setText(QStringLiteral("Zulu renamed"));
     click(dialog, QDialogButtonBox::Save);

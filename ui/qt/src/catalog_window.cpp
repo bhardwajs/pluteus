@@ -207,10 +207,14 @@ void CatalogWindow::apply_title_filter() {
         return;
     }
     const QSignalBlocker block_selection(item_list_);
-    const auto* selected = selected_row();
+    auto* selected = selected_row();
     filter_rows();
     if (const auto* current = item_list_->currentItem(); current && current->isHidden()) {
-        item_list_->selectionModel()->clearCurrentIndex();
+        if (selected && !selected->isHidden()) {
+            item_list_->setCurrentItem(selected, QItemSelectionModel::NoUpdate);
+        } else {
+            item_list_->selectionModel()->clearCurrentIndex();
+        }
     }
     if (selected && selected->isHidden()) {
         item_list_->clearSelection();
