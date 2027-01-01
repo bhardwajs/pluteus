@@ -18,6 +18,21 @@
       </spacer>
      </item>
      <item>
+      <widget class="QPushButton" name="addButton">
+       <property name="text"><string>Add</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="editButton">
+       <property name="text"><string>Edit</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="deleteButton">
+       <property name="text"><string>Delete</string></property>
+      </widget>
+     </item>
+     <item>
       <widget class="QPushButton" name="refreshButton">
        <property name="text"><string>Refresh</string></property>
       </widget>

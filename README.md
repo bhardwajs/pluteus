@@ -97,7 +97,7 @@ tooling; the CLI test itself is C++. Keep platform-specific settings in an
 untracked `.buckconfig.local`. System toolchains and SDKs are local prerequisites;
 use a clean build after replacing them in place.
 
-GitHub Actions builds the Qt application and runs the core, C ABI, and CLI tests on
+GitHub Actions builds the Qt application and runs the core, C ABI, CLI, and Qt tests on
 pull requests and `v*` tags using Ubuntu 26.04.
 
 To run the native C/C++ tests with AddressSanitizer (including LeakSanitizer)
@@ -202,9 +202,13 @@ buck2 build //ui/qt:pluteus --show-output
 buck2 run //ui/qt:pluteus -- --library /path/to/library
 ```
 
-The Qt app lists the library's items and reads the selected item's current details,
-cover, and photos. Add items and images with the CLI; select **Refresh** to reload
-the list and its selection.
+Use **Add** to create a book, CD, or DVD, or select an item and use **Edit** to
+change its saved fields. **Delete** asks for confirmation before removing the
+selected item and its image records; the media files remain on disk. Use the CLI
+to manage images. Select **Refresh** to reload changes made outside the Qt app.
+
+Run `python3 tools/dev/check.py qt` to build the app and run the offscreen Qt
+widget regression test and native checks.
 
 ## WinUI 3 (native Windows x64)
 

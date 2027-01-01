@@ -65,9 +65,10 @@ def qt():
         if not tools or not path.is_file() or not os.access(path, os.X_OK):
             raise CheckError(f"Qt tool {name} is missing or not executable in {tools!r}.")
     core()
+    qt_config = ["--config", f"qt.include_dir={include}", "--config", f"qt.tool_dir={tools}"]
+    run("buck2", "test", *qt_config, "//ui/qt:catalog_window_test")
     run(
-        "buck2", "build", "--config", f"qt.include_dir={include}",
-        "--config", f"qt.tool_dir={tools}", "//ui/qt:pluteus", "--show-output",
+        "buck2", "build", *qt_config, "//ui/qt:pluteus", "--show-output",
     )
     library = run(
         "buck2", "build", "//capi:pluteus_c[shared]",

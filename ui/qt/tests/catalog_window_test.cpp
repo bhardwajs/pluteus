@@ -1,0 +1,255 @@
+#include "catalog_window.hpp"
+
+#include <QApplication>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QItemSelectionModel>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QTextDocument>
+
+#include <limits>
+#include <source_location>
+
+namespace {
+
+void check(bool condition, std::source_location where = std::source_location::current()) {
+    if (!condition) {
+        qFatal("%s:%u: check failed", where.file_name(), where.line());
+    }
+}
+
+template <typename T>
+T& child(QWidget& parent, const char* name = nullptr) {
+    auto* widget = parent.findChild<T*>(QLatin1StringView(name));
+    if (!widget) {
+        qFatal("Missing widget: %s (%s)", name ? name : "unnamed", T::staticMetaObject.className());
+    }
+    return *widget;
+}
+
+using Repo = std::unique_ptr<pluteus_repo_t, decltype(&pluteus_repo_destroy)>;
+
+Repo open(const QString& path) {
+    pluteus_repo_t* repo = nullptr;
+    check(pluteus_repo_open(path.toUtf8().constData(), &repo) == PLUTEUS_OK);
+    return Repo(repo, pluteus_repo_destroy);
+}
+
+QDialog& form(CatalogWindow& window, const char* action) {
+    child<QPushButton>(window, action).click();
+    auto& dialog = child<QDialog>(window, "itemForm");
+    check(dialog.isVisible());
+    return dialog;
+}
+
+void click(QDialog& dialog, QDialogButtonBox::StandardButton button) {
+    child<QDialogButtonBox>(dialog).button(button)->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+uint64_t selection(QListWidget& list) {
+    check(list.currentItem() != nullptr);
+    return list.currentItem()->data(Qt::UserRole).toULongLong();
+}
+
+void create_and_edit(const QString& path, uint64_t& dvd_id) {
+    CatalogWindow window(path);
+    window.show();
+    auto& list = child<QListWidget>(window, "itemList");
+    auto& details = child<QLabel>(window, "detailsLabel");
+    auto& edit = child<QPushButton>(window, "editButton");
+    auto& remove = child<QPushButton>(window, "deleteButton");
+    check(!edit.isEnabled() && !remove.isEnabled());
+    const auto title = QStringLiteral("Caf\u00e9");
+    const auto creator = QStringLiteral("Bj\u00f6rk");
+    const auto external_id = QStringLiteral("\u76ee\u9332-42");
+    const auto notes = QStringLiteral("\u7b2c\u4e00\u884c\n<\u00a0&>");
+    uint64_t book_id = 0;
+    for (const int32_t type : {PLUTEUS_MEDIA_BOOK, PLUTEUS_MEDIA_CD, PLUTEUS_MEDIA_DVD}) {
+        auto& dialog = form(window, "addButton");
+        auto& types = child<QComboBox>(dialog, "typeField");
+        types.setCurrentIndex(types.findData(type));
+        child<QLineEdit>(dialog, "titleField").setText(title);
+        child<QLineEdit>(dialog, "creatorField").setText(creator);
+        child<QLineEdit>(dialog, "externalIdField").setText(external_id);
+        child<QPlainTextEdit>(dialog, "notesField").setPlainText(notes);
+        auto& year = child<QLineEdit>(dialog, "yearField");
+        if (type == PLUTEUS_MEDIA_BOOK) {
+            year.setText(QStringLiteral("2147483648"));
+            click(dialog, QDialogButtonBox::Save);
+            check(dialog.isVisible() && child<QLabel>(dialog, "formError").isVisible());
+            check(list.count() == 0);
+            uint64_t count = 0;
+            check(pluteus_repo_count(open(path).get(), &count) == PLUTEUS_OK && count == 0);
+            year.setText(QString::number(std::numeric_limits<int32_t>::min()));
+        }
+        click(dialog, QDialogButtonBox::Save);
+        const auto id = selection(list);
+        check(details.text().contains(title) &&
+              details.text().contains(QStringLiteral("&lt;\u00a0&amp;&gt;")));
+        const auto repo = open(path);
+        pluteus_item_view_t item{};
+        check(pluteus_repo_get(repo.get(), id, &item) == PLUTEUS_OK);
+        check(item.type == type && QString::fromUtf8(item.title) == title &&
+              QString::fromUtf8(item.creator) == creator &&
+              QString::fromUtf8(item.external_id) == external_id &&
+              QString::fromUtf8(item.notes) == notes);
+        if (type == PLUTEUS_MEDIA_BOOK) {
+            check(item.release_year == std::numeric_limits<int32_t>::min());
+            book_id = id;
+        } else if (type == PLUTEUS_MEDIA_DVD) {
+            dvd_id = id;
+        }
+    }
+    check(list.count() == 3 && list.currentRow() == 2 && edit.isEnabled() && remove.isEnabled());
+    auto* current = list.currentItem();
+    list.setCurrentItem(current, QItemSelectionModel::Toggle);
+    check(list.currentItem() == current && list.selectedItems().empty());
+    check(!edit.isEnabled() && !remove.isEnabled() && details.text().isEmpty());
+    edit.click();
+    check(!window.findChild<QDialog*>("itemForm"));
+    child<QPushButton>(window, "refreshButton").click();
+    current = list.currentItem();
+    check(current && current->data(Qt::UserRole).toULongLong() == dvd_id);
+    check(list.selectedItems().empty() && !edit.isEnabled() && !remove.isEnabled());
+    list.setCurrentItem(current, QItemSelectionModel::Select);
+    check(selection(list) == dvd_id && edit.isEnabled() && remove.isEnabled());
+    {
+        auto& dialog = form(window, "editButton");
+        check(child<QComboBox>(dialog, "typeField").currentData().toInt() == PLUTEUS_MEDIA_DVD);
+        check(child<QLineEdit>(dialog, "titleField").text() == title);
+        check(child<QLineEdit>(dialog, "creatorField").text() == creator);
+        check(child<QLineEdit>(dialog, "yearField").text() == QStringLiteral("0"));
+        check(child<QLineEdit>(dialog, "externalIdField").text() == external_id);
+        const auto* document = child<QPlainTextEdit>(dialog, "notesField").document();
+        check(document->toRawText() == QStringLiteral("\u7b2c\u4e00\u884c\u2029<\u00a0&>"));
+        child<QLineEdit>(dialog, "titleField").setText(QStringLiteral("Uncommitted"));
+        click(dialog, QDialogButtonBox::Cancel);
+        check(selection(list) == dvd_id && details.text().contains(title));
+        const auto repo = open(path);
+        pluteus_item_view_t item{};
+        check(pluteus_repo_get(repo.get(), dvd_id, &item) == PLUTEUS_OK &&
+              QString::fromUtf8(item.title) == title);
+    }
+    {
+        const auto repo = open(path);
+        check(pluteus_repo_update(repo.get(), dvd_id, PLUTEUS_MEDIA_DVD, title.toUtf8().constData(),
+                                 creator.toUtf8().constData(), 0, external_id.toUtf8().constData(),
+                                 "original\r\nnotes") == PLUTEUS_OK);
+        auto& dialog = form(window, "editButton");
+        auto& types = child<QComboBox>(dialog, "typeField");
+        types.setCurrentIndex(types.findData(PLUTEUS_MEDIA_CD));
+        child<QLineEdit>(dialog, "titleField").setText(QStringLiteral("A revised title"));
+        click(dialog, QDialogButtonBox::Save);
+        check(selection(list) == dvd_id && list.currentRow() == 0);
+        check(details.text().contains(QStringLiteral("A revised title")));
+        pluteus_item_view_t item{};
+        check(pluteus_repo_get(repo.get(), book_id, &item) == PLUTEUS_OK &&
+              QString::fromUtf8(item.title) == title && item.type == PLUTEUS_MEDIA_BOOK);
+    }
+    remove.click();
+    auto& cancel_delete = child<QMessageBox>(window);
+    check(cancel_delete.defaultButton() == cancel_delete.button(QMessageBox::Cancel));
+    cancel_delete.button(QMessageBox::Cancel)->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    check(selection(list) == dvd_id && list.count() == 3);
+    list.setCurrentRow(1);
+    check(selection(list) == book_id);
+    const QString book_text = list.item(1)->text();
+    list.setCurrentRow(0, QItemSelectionModel::NoUpdate);
+    check(list.selectedItems() == QList{list.item(1)} && list.currentRow() == 0);
+    remove.click();
+    auto& confirm_delete = child<QMessageBox>(window);
+    check(confirm_delete.text().contains(book_text) &&
+          !confirm_delete.text().contains(list.item(0)->text()));
+    for (auto* button : confirm_delete.buttons()) {
+        if (confirm_delete.buttonRole(button) == QMessageBox::DestructiveRole) {
+            button->click();
+            break;
+        }
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    check(list.count() == 2 && !list.currentItem() && details.text().isEmpty());
+    check(!edit.isEnabled() && !remove.isEnabled());
+    pluteus_item_view_t deleted{};
+    check(pluteus_repo_get(open(path).get(), book_id, &deleted) == PLUTEUS_NOT_FOUND);
+}
+
+void reopen_and_check_failed_write(const QString& path, uint64_t edited_id) {
+    CatalogWindow window(path);
+    window.show();
+    auto& list = child<QListWidget>(window, "itemList");
+    check(list.count() == 2 && selection(list) == edited_id);
+    const auto repo = open(path);
+    pluteus_item_view_t item{};
+    check(pluteus_repo_get(repo.get(), edited_id, &item) == PLUTEUS_OK);
+    check(item.type == PLUTEUS_MEDIA_CD &&
+          QString::fromUtf8(item.title) == QStringLiteral("A revised title") &&
+          QByteArray(item.notes) == "original\r\nnotes");
+    auto& dialog = form(window, "editButton");
+    auto& title = child<QLineEdit>(dialog, "titleField");
+    title.setText(QStringLiteral("Not saved"));
+    check(pluteus_repo_remove(repo.get(), edited_id) == PLUTEUS_OK);
+    click(dialog, QDialogButtonBox::Save);
+    check(dialog.isVisible() && child<QLabel>(dialog, "formError").text().contains(QStringLiteral("not found")));
+    check(title.text() == QStringLiteral("Not saved") && selection(list) == edited_id);
+    check(!list.currentItem()->text().contains(title.text()));
+    click(dialog, QDialogButtonBox::Cancel);
+    child<QPushButton>(window, "refreshButton").click();
+    check(list.count() == 1 && selection(list) != edited_id);
+}
+
+void preserve_leading_bom(const QString& path) {
+    const QByteArray title("\xef\xbb\xbfTitle", 8);
+    const QByteArray creator("\xef\xbb\xbf" "Creator", 10);
+    const QByteArray external_id("\xef\xbb\xbf" "External", 11);
+    const QByteArray notes("\xef\xbb\xbfNotes", 8);
+    const auto repo = open(path);
+    uint64_t id = 0;
+    check(pluteus_repo_add(repo.get(), PLUTEUS_MEDIA_BOOK, title.constData(), creator.constData(),
+                          2000, external_id.constData(), notes.constData(), &id) == PLUTEUS_OK);
+    CatalogWindow window(path);
+    window.show();
+    auto& list = child<QListWidget>(window, "itemList");
+    QListWidgetItem* item_row = nullptr;
+    for (int row = 0; row < list.count(); ++row) {
+        if (list.item(row)->data(Qt::UserRole).toULongLong() == id) {
+            item_row = list.item(row);
+            break;
+        }
+    }
+    check(item_row != nullptr);
+    list.setCurrentItem(item_row);
+    auto& dialog = form(window, "editButton");
+    const QChar bom(0xfeff);
+    check(child<QLineEdit>(dialog, "titleField").text().startsWith(bom));
+    check(child<QLineEdit>(dialog, "creatorField").text().startsWith(bom));
+    check(child<QLineEdit>(dialog, "externalIdField").text().startsWith(bom));
+    check(child<QPlainTextEdit>(dialog, "notesField").document()->toRawText().startsWith(bom));
+    child<QLineEdit>(dialog, "yearField").setText(QStringLiteral("2001"));
+    click(dialog, QDialogButtonBox::Save);
+
+    const auto reloaded = open(path);
+    pluteus_item_view_t saved{};
+    check(pluteus_repo_get(reloaded.get(), id, &saved) == PLUTEUS_OK);
+    check(QByteArray(saved.title) == title && QByteArray(saved.creator) == creator &&
+          QByteArray(saved.external_id) == external_id && QByteArray(saved.notes) == notes);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    const QTemporaryDir library;
+    check(library.isValid());
+    uint64_t edited_id = 0;
+    create_and_edit(library.path(), edited_id);
+    reopen_and_check_failed_write(library.path(), edited_id);
+    preserve_leading_bom(library.path());
+}

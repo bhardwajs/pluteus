@@ -6,9 +6,12 @@
 #include <QWidget>
 
 #include <memory>
+#include <optional>
 
 class QLabel;
 class QListWidget;
+class QListWidgetItem;
+class QPushButton;
 
 class CatalogWindow final : public QWidget {
     Q_OBJECT
@@ -24,6 +27,12 @@ private:
     using Repo = std::unique_ptr<pluteus_repo_t, decltype(&pluteus_repo_destroy)>;
 
     Repo open_repo();
+    Repo open_repo(pluteus_status_t& status) const;
+    QListWidgetItem* selected_row() const;
+    std::optional<uint64_t> selected_id() const;
+    void reload(std::optional<uint64_t> current, bool select_first, bool select_current = true);
+    void open_item_form(std::optional<uint64_t> id);
+    void confirm_delete();
     void clear_details();
     void show_error(const QString& operation, pluteus_status_t status);
 
@@ -33,4 +42,6 @@ private:
     QLabel* cover_label_;
     QLabel* details_label_;
     QListWidget* photo_list_;
+    QPushButton* edit_button_;
+    QPushButton* delete_button_;
 };

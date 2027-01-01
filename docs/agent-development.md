@@ -39,7 +39,7 @@ assets.
 | Profile | Host and evidence |
 | --- | --- |
 | `core` | Linux x64: core/C ABI/CLI tests and static/shared C ABI builds. |
-| `qt` | Linux x64: core checks, Qt build with discovered tool paths, ABI v2 SONAME. |
+| `qt` | Linux x64: core checks, offscreen Qt widget test and Qt build with discovered tool paths, ABI v2 SONAME. |
 | `windows` | Native Windows x64 developer shell: core/C ABI/CLI tests, native/WinUI build, MSIX DLL inspection. |
 | `android` | Linux x64: JNI stage, 16 KB ELF alignment, APK build, native library and APK alignment checks. |
 
