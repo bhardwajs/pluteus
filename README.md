@@ -87,7 +87,8 @@ that look like a recognized option or help flag (for example, `--title=--help`).
 An `image add` path cannot start with `-`; prefix a literal filename such as
 `--cover` with `./` (for example, `./--cover`). Image paths must end in a
 filename, not a trailing separator, `.` or `..`.
-Android and WinUI still use the in-memory catalog from `pluteus_repo_create`.
+WinUI still uses the in-memory catalog from `pluteus_repo_create`. Android
+opens its persistent app-private catalog through the C ABI.
 
 ## Linux development checks
 
@@ -305,6 +306,30 @@ runtime or C ABI shared object to package. Gradle only requires this stage
 when building a variant's native libraries, not for IDE sync, `tasks`, or
 `clean`. The APK can also contain Compose's arm64
 `libandroidx.graphics.path.so`, which is not part of the Buck2 stage.
+
+The Compose app opens the persistent catalog in its app-private
+`files/catalog` directory through JNI and `pluteus_repo_open`. It lists stored
+item summaries, opens item details on selection, shows an empty state for a
+new catalog, and displays explicit open/read failures. Native handles are
+closed with the activity, and JNI copies borrowed C ABI strings before
+returning them to Kotlin. Browsing is read-only; editing and search are tracked
+separately.
+
+The JNI reopen and error regression test can be run on a connected arm64
+device/emulator after staging the native library:
+
+```sh
+gradle -p ui/android "-PpluteusJniLibs=$jni_dir" :app:connectedDebugAndroidTest
+```
+
+For a populated UI check, create a synthetic catalog with the CLI, including
+non-ASCII item text, then copy its closed `catalog.db` to the debug app's
+`files/catalog/catalog.db` using `adb shell run-as pluteus.catalog`. Launch the
+app and verify the item summary and details, force-stop and relaunch to check
+reopening, and use a fresh app data directory to verify the empty state. Test
+an unreadable/corrupt catalog separately for the visible open error. Do not use
+a personal catalog for these checks. APK build evidence and arm64 runtime
+evidence are separate.
 
 ## License
 
