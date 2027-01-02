@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import java.util.concurrent.Executors
 
 private sealed interface CatalogScreenState {
     data object Loading : CatalogScreenState
@@ -35,6 +37,7 @@ private sealed interface CatalogScreenState {
 }
 
 class MainActivity : ComponentActivity() {
+    private val nativeWorker = Executors.newSingleThreadExecutor()
     private var catalog: NativeCatalog? = null
     private var items: List<NativeItemSummary> = emptyList()
     private val screenState = mutableStateOf<CatalogScreenState>(CatalogScreenState.Loading)
@@ -43,7 +46,6 @@ class MainActivity : ComponentActivity() {
         val lightBars = SystemBarStyle.light(Color.TRANSPARENT, Color.BLACK)
         enableEdgeToEdge(statusBarStyle = lightBars, navigationBarStyle = lightBars)
         super.onCreate(savedInstanceState)
-        openCatalog()
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -56,42 +58,73 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        openCatalog()
     }
 
     override fun onDestroy() {
-        catalog?.close()
-        catalog = null
+        nativeWorker.execute {
+            catalog?.close()
+            catalog = null
+        }
+        nativeWorker.shutdown()
         super.onDestroy()
     }
 
     private fun openCatalog() {
-        catalog?.close()
-        catalog = null
-        try {
-            catalog = NativeCatalog.open(filesDir.resolve("catalog").absolutePath)
-            loadItems()
-        } catch (error: NativeCatalogException) {
-            screenState.value = CatalogScreenState.OpenError(error.message.orEmpty())
+        screenState.value = CatalogScreenState.Loading
+        val libraryPath = filesDir.resolve("catalog").absolutePath
+        nativeWorker.execute {
+            catalog?.close()
+            catalog = null
+            try {
+                val openedCatalog = NativeCatalog.open(libraryPath)
+                catalog = openedCatalog
+                try {
+                    publishItems(openedCatalog.itemSummaries())
+                } catch (error: NativeCatalogException) {
+                    publishState(
+                        CatalogScreenState.ReadError(error.message.orEmpty(), canGoBack = false),
+                    )
+                }
+            } catch (error: NativeCatalogException) {
+                publishState(CatalogScreenState.OpenError(error.message.orEmpty()))
+            }
         }
     }
 
     private fun loadItems() {
-        val openCatalog = catalog ?: return
-        try {
-            items = openCatalog.itemSummaries()
-            screenState.value = CatalogScreenState.Browsing(items)
-        } catch (error: NativeCatalogException) {
-            screenState.value =
-                CatalogScreenState.ReadError(error.message.orEmpty(), canGoBack = false)
+        screenState.value = CatalogScreenState.Loading
+        nativeWorker.execute {
+            val openCatalog = catalog
+            if (openCatalog == null) {
+                publishState(CatalogScreenState.OpenError("Catalog is not open."))
+                return@execute
+            }
+            try {
+                publishItems(openCatalog.itemSummaries())
+            } catch (error: NativeCatalogException) {
+                publishState(
+                    CatalogScreenState.ReadError(error.message.orEmpty(), canGoBack = false),
+                )
+            }
         }
     }
 
     private fun openItem(id: Long) {
-        val openCatalog = catalog ?: return
-        try {
-            screenState.value = CatalogScreenState.Details(openCatalog.item(id))
-        } catch (error: NativeCatalogException) {
-            screenState.value = CatalogScreenState.ReadError(error.message.orEmpty(), canGoBack = true)
+        screenState.value = CatalogScreenState.Loading
+        nativeWorker.execute {
+            val openCatalog = catalog
+            if (openCatalog == null) {
+                publishState(CatalogScreenState.OpenError("Catalog is not open."))
+                return@execute
+            }
+            try {
+                publishState(CatalogScreenState.Details(openCatalog.item(id)))
+            } catch (error: NativeCatalogException) {
+                publishState(
+                    CatalogScreenState.ReadError(error.message.orEmpty(), canGoBack = true),
+                )
+            }
         }
     }
 
@@ -106,6 +139,23 @@ class MainActivity : ComponentActivity() {
     private fun showItems() {
         screenState.value = CatalogScreenState.Browsing(items)
     }
+
+    private fun publishItems(summaries: List<NativeItemSummary>) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                items = summaries
+                screenState.value = CatalogScreenState.Browsing(summaries)
+            }
+        }
+    }
+
+    private fun publishState(state: CatalogScreenState) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                screenState.value = state
+            }
+        }
+    }
 }
 
 @Composable
@@ -115,6 +165,10 @@ private fun CatalogScreen(
     onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
+    val canNavigateBack = state is CatalogScreenState.Details ||
+        (state is CatalogScreenState.ReadError && state.canGoBack)
+    BackHandler(enabled = canNavigateBack, onBack = onBack)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
