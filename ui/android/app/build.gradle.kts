@@ -18,6 +18,8 @@ val validateBuck2JniLibs by tasks.registering {
 android {
     namespace = "pluteus"
     compileSdk = 35
+    useLibrary("android.test.runner")
+    useLibrary("android.test.base")
 
     defaultConfig {
         applicationId = "pluteus.catalog"
