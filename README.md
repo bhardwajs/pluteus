@@ -199,22 +199,46 @@ tool_dir = /path/to/qt6/libexec
 
 ```sh
 buck2 build //ui/qt:pluteus --show-output
+```
+
+Start the app with the library folder you want to use:
+
+```sh
 buck2 run //ui/qt:pluteus -- --library /path/to/library
 ```
 
-Use **Add** to create a book, CD, or DVD, or select an item and use **Edit** to
-change its saved fields. **Delete** asks for confirmation before removing the
-selected item and its image records; the media files remain on disk.
-Use **Set Cover…** or **Add Photo…** to attach an image to the selected item.
-A new cover turns the previous cover into a photo. Qt displays the library's
-copies, so the originals can be moved or deleted. **Remove Cover** and
-**Remove Selected Photo** remove only the corresponding records, even if a copy
-is missing or cannot be displayed.
+Use **Add** to choose Book, CD, or DVD and enter its fields. Select a row to
+inspect its details; use **Edit** to change the saved fields. **Delete** asks
+for confirmation before removing the selected item and its image records; the
+media files remain on disk.
 
-**Search titles** filters the loaded list by a case-insensitive
-title substring without changing its order. Clear the search to show all items.
-If a selected title stops matching, its details are cleared. Select **Refresh**
-to reload changes made outside the Qt app and reapply the current search.
+**Search titles** filters the loaded list by a case-insensitive title substring
+without changing its order. Clear the search to show all items. If a selected
+title stops matching, its details are cleared. Select **Refresh** to reload
+changes made outside the Qt app and reapply the current search.
+
+Select **Set Cover…** or **Add Photo…** to attach an image to the selected item;
+canceling the file picker leaves the catalog unchanged. A new cover turns the
+previous cover into a photo. Qt displays the library's managed copies, so the
+originals can be moved or deleted. **Remove Cover** and **Remove Selected
+Photo** remove only the corresponding records, even if a copy is missing or
+cannot be displayed. Close and reopen Qt with the same library folder to check
+that item data and managed images persist.
+
+The CLI can inspect and manage the same library. Use the item ID from `list`
+and the image ID from `image list`:
+
+```sh
+buck2 run //cli:pluteus -- --library /path/to/library list
+buck2 run //cli:pluteus -- --library /path/to/library image list ITEM_ID
+buck2 run //cli:pluteus -- --library /path/to/library image add ITEM_ID /path/to/cover.png --cover
+buck2 run //cli:pluteus -- --library /path/to/library image add ITEM_ID /path/to/photo.png
+buck2 run //cli:pluteus -- --library /path/to/library image remove IMAGE_ID
+```
+
+CLI image additions copy files into the library; removing an image or item
+removes its records but keeps managed files. Use Qt **Refresh** to reload CLI
+changes without reopening the app.
 
 Run `python3 tools/dev/check.py qt` to build the app and run the offscreen Qt
 widget regression test and native checks.
